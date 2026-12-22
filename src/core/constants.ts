@@ -96,3 +96,25 @@ export const TOKEN_TTL_SECONDS: Record<TokenKind, number> = {
   mcp: 30 * 24 * 60 * 60,
   eval: 24 * 60 * 60,
 };
+
+export const MAX_ITEM_QUANTITY = 50;
+export const HIGH_VALUE_THRESHOLD_INR = 2000;
+export const DELIVERY_FEE_INR = 0;
+export const DELIVERY_SPEED_KMH = 20;
+export const MIN_TRAVEL_MINUTES = 5;
+export const CONFIRMATION_TTL_SECONDS = 10 * 60;
+
+export const ORDER_SIMULATOR_THRESHOLDS_SECONDS = {
+  ACCEPTED: 30,
+  PREPARING: 120,
+  OUT_FOR_DELIVERY: 240,
+  DELIVERED: 420,
+} as const;
+
+export function getOrderSimulatorSpeed(): number {
+  const raw = process.env.ORDER_SIMULATOR_SPEED;
+  if (!raw || raw.trim() === "") return 1;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 1;
+  return parsed;
+}

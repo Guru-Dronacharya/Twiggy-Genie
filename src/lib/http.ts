@@ -77,7 +77,13 @@ export async function resolveAuth(request: Request, db: Database = getDb()): Pro
 export function handleRouteError(err: unknown): NextResponse {
   if (err instanceof CoreError) {
     return NextResponse.json(
-      { error: { code: err.code, message: err.message } },
+      {
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.details ? { details: err.details } : {}),
+        },
+      },
       { status: err.status },
     );
   }

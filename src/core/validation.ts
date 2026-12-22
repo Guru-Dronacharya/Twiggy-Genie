@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DIETS, normalizeCity, type City } from "./constants";
+import { DIETS, MAX_ITEM_QUANTITY, normalizeCity, type City } from "./constants";
 
 const citySchema = z
   .string()
@@ -83,3 +83,80 @@ export type SignupInput = z.infer<typeof signupSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 export type EvalTokenInput = z.infer<typeof evalTokenSchema>;
+
+const optionalBoolQuery = z
+  .enum(["true", "false"])
+  .optional()
+  .transform((v) => (v === undefined ? undefined : v === "true"));
+
+const allergensQuerySchema = z
+  .string()
+  .optional()
+  .transform((v) =>
+    v
+      ? v
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined,
+  );
+
+export const searchRestaurantsQuerySchema = z.object({
+  q: z.string().trim().min(1).max(200).optional(),
+  city: citySchema.optional(),
+  cuisine: z.string().trim().min(1).max(100).optional(),
+  diet: z.enum(DIETS).optional(),
+  allergens: allergensQuerySchema,
+  min_price: z.coerce.number().int().min(0).optional(),
+  max_price: z.coerce.number().int().positive().optional(),
+  min_rating: z.coerce.number().min(0).max(5).optional(),
+  min_spice: z.coerce.number().int().min(0).max(5).optional(),
+  max_spice: z.coerce.number().int().min(0).max(5).optional(),
+  max_eta: z.coerce.number().int().positive().optional(),
+  only_open: optionalBoolQuery,
+  price_band: z.coerce.number().int().min(1).max(4).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+export const menuQuerySchema = z.object({
+  q: z.string().trim().min(1).max(200).optional(),
+  diet: z.enum(DIETS).optional(),
+  allergens: allergensQuerySchema,
+  min_price: z.coerce.number().int().min(0).optional(),
+  max_price: z.coerce.number().int().positive().optional(),
+  min_spice: z.coerce.number().int().min(0).max(5).optional(),
+  max_spice: z.coerce.number().int().min(0).max(5).optional(),
+  max_eta: z.coerce.number().int().positive().optional(),
+});
+
+const requestConstraintBodyShape = {
+  diet: z.enum(DIETS).optional(),
+  allergens: z.array(z.string()).optional(),
+  max_total: z.number().int().positive().optional(),
+  max_eta: z.number().int().positive().optional(),
+};
+
+export const addCartItemSchema = z.object({
+  dish_id: z.string().trim().min(1),
+  quantity: z.number().int().min(1).max(MAX_ITEM_QUANTITY).default(1),
+  ...requestConstraintBodyShape,
+});
+
+export const updateCartItemSchema = z.object({
+  quantity: z.number().int().min(1).max(MAX_ITEM_QUANTITY),
+  ...requestConstraintBodyShape,
+});
+
+export const previewOrderSchema = z.object({
+  ...requestConstraintBodyShape,
+});
+
+export const placeOrderSchema = z.object({
+  confirmation_id: z.string().uuid("confirmation_id must be a valid UUID"),
+  confirm_high_value: z.boolean().optional(),
+  confirm_over_budget: z.boolean().optional(),
+  ...requestConstraintBodyShape,
+});
+
+export const uuidParamSchema = z.string().uuid("Invalid order id");

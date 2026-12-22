@@ -1,56 +1,49 @@
-# Project Status — Phase 1
+# Project Status — Phase 2
 
 Updated: 2026-12-22
 
-## Phase 1: Complete & Verified
+## Phase 1: Approved & Pushed
+- Initial commit `66ee6a6` (`main`) and hardening commit `f454c78` (`FOR UPDATE` partial profile updates + Section 6 tests) pushed to `https://github.com/Guru-Dronacharya/Twiggy-Genie.git`.
+- `.env` confirmed gitignored and never committed.
 
-### Git
-- Initial commit `66ee6a6` pushed to `https://github.com/Guru-Dronacharya/Twiggy-Genie.git` (`main`).
-- Confirmed `.env` is NOT committed (only `.env.example`).
-- Phase 1 hardening: `updateProfileByUserId` now locks the profile row (`FOR UPDATE`) inside a transaction and writes only fields present in the request; concurrent partial-update test added.
+## Phase 2: Complete & Verified
 
 ### Built
-- Renamed `Agent.md` → `AGENTS.md` and `docs/breif.md` → `docs/BRIEF.md`; initialized Git repository with `.gitignore` (excludes `.env` and `.env.*` except `.env.example`).
-- Project config: `package.json`, `tsconfig.json`, `next.config.ts`, `drizzle.config.ts`, `vitest.config.ts`, `docker-compose.yml` (`postgres` on host port `5434`, `postgres-test` on host port `5433`), `.env.example`, `README.md`.
-- Local `.env` created (gitignored, never committed).
-- Database (`drizzle-orm/node-postgres` + `pg`):
-  - `src/db/schema.ts`: `users`, `profiles`, `tokens`, `restaurants`, `dishes`, `carts`, `cart_items`, `confirmations`, `orders`, `order_items` with all PK/FK/`CHECK`/partial unique/`GIN` constraints.
-  - `src/db/migrations/0000_init_schema.sql`: generated via `drizzle-kit generate --name init_schema` and applied cleanly to `twiggy_dev` and `twiggy_test`.
-  - `src/scripts/seed.ts`: idempotent upsert from `data/restaurants.json` and `data/dishes.json`, preserving `R001`–`R120`, `D0001`–`D3000`, duplicate dish names, `spice_level = 0`, `allergens = []`, and prompt-injection descriptions verbatim.
-- Core business logic (`src/core/`): `constants.ts`, `diet.ts`, `allergens.ts`, `auth.ts`, `users.ts`, `validation.ts`.
-- Phase 1 API routes (API-only, no UI):
-  - `POST /api/auth/signup` (201, `HttpOnly` cookie + token)
-  - `POST /api/auth/login` (200, `HttpOnly` cookie + token)
-  - `POST /api/auth/logout` (200, revokes token + clears cookie)
-  - `GET / PUT / PATCH /api/profile` (200, scoped to authenticated user)
-  - `POST /api/eval/token` (200, unauthenticated, returns `{"token":"..."}`, omitted/null `budget` → `NULL`, missing `allergens` → `[]`, case-insensitive city incl. `"Bangalore"`)
-- Tests:
-  - `tests/unit/core.test.ts` (15 tests)
-  - `tests/unit/testDbGuard.test.ts` (4 tests)
-  - `tests/integration/phase1.test.ts` (8 tests — guarded by `tests/helpers/testDb.ts`)
+- **Schema migration (`src/db/migrations/0001_cart_constraints.sql`):**
+  - Added `constraint_diet`, `constraint_allergens`, `constraint_max_total_inr`, `constraint_max_eta_minutes` (with `CHECK` constraints) to `carts`.
+- **Core business logic (`src/core/`):**
+  - `constants.ts`: Phase 2 constants (`MAX_ITEM_QUANTITY=50`, `HIGH_VALUE_THRESHOLD_INR=2000`, `DELIVERY_FEE_INR=0`, `DELIVERY_SPEED_KMH=20`, `MIN_TRAVEL_MINUTES=5`, `CONFIRMATION_TTL_SECONDS=600`, simulator thresholds `30s/120s/240s/420s`, `ORDER_SIMULATOR_SPEED` multiplier).
+  - `constraints.ts`: diet strictness lattice (`jain > veg > eggetarian > nonveg`), additive allergen union, `min` tightening for `max_total`/`max_eta`, loosening clamping with `constraints_clamped` flag.
+  - `eta.ts`: Haversine distance, `20 km/h` travel time with `5 min` floor, `MAX(prep_minutes)` across cart items.
+  - `catalog.ts`: `searchRestaurants` and `getMenu` using explicit column projections (never selects `restaurants.description`).
+  - `cart.ts`: `viewCart`, `addToCart`, `updateCartItem`, `removeFromCart`, `clearCart` with race-safe `ensureLockedActiveCart` (`INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE`), row locking on every mutation, persisted cart constraints tightened on each call and reset on clear/empty/checkout, quantity cap `50`, single-restaurant cart rule, and live diet/allergen/closed/hard-limit checks.
+  - `orders.ts`: `previewOrder` (rejects empty cart with `409 CART_EMPTY`), `placeOrder` (locks confirmation, cart, and profile `FOR UPDATE`; validates stale/expired/used/price/address/diet/allergen/hard `max_total` & `max_eta`/independent `confirm_high_value` & `confirm_over_budget`; atomic single-use consume), `listOrders`, `trackOrder`, `cancelOrder` (`PLACED`/`ACCEPTED` only), deterministic forward-only `computeSimulatedStatus`.
+  - `validation.ts`: Zod schemas for all Phase 2 query/body inputs (incl. `max=50` quantity cap).
+  - `users.ts` / `src/lib/http.ts`: added optional structured `details` field on `CoreError` responses.
+- **REST API routes (`src/app/api/`):**
+  - `GET /api/restaurants`, `GET /api/restaurants/[id]/menu`
+  - `GET /api/cart`, `DELETE /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/[dishId]`, `DELETE /api/cart/items/[dishId]`
+  - `POST /api/orders/preview`, `GET /api/orders`, `POST /api/orders`, `GET /api/orders/[id]`, `POST /api/orders/[id]/cancel`
+  - All Phase 2 routes require authentication via `resolveAuth`.
+- **Tests:**
+  - `tests/unit/phase2.test.ts` (13 tests)
+  - `tests/integration/phase2.test.ts` (10 tests)
+  - Plus Phase 1 tests: `tests/unit/core.test.ts` (15), `tests/unit/testDbGuard.test.ts` (4), `tests/integration/phase1.test.ts` (8)
 
 ### Verification Results
-- `docker compose up -d --wait` → **PASS** (`twiggy-postgres` healthy on `5434->5432`, `twiggy-postgres-test` healthy on `5433->5432`).
-- `npx drizzle-kit generate --name init_schema` → **PASS** (10 tables generated).
-- `npm run typecheck` (`tsc --noEmit`) → **PASS** (0 errors).
-- `npm run test:unit` (`vitest run tests/unit`) → **PASS** (`2` files, `19/19` tests in `6.84s`).
-- `npm run build` (`next build`) → **PASS** (all 5 dynamic API routes built cleanly).
+- `npx drizzle-kit generate --name cart_constraints` → **PASS** (`0001_cart_constraints.sql`).
 - `npm run db:migrate` → **PASS** (`migrations applied successfully!`).
-- `npm run db:seed` (run 1) → **PASS** (`Seeded 120 restaurants and 3000 dishes.`).
-- `npm run db:seed` (run 2, idempotency check) → **PASS** (`Seeded 120 restaurants and 3000 dishes.`).
-- Row counts in `twiggy_dev` → **`restaurants`: `120`, `dishes`: `3000`**.
-- `npm run test:integration` (without `TEST_DATABASE_URL`) → **Refused as designed** (`Error: Refusing to run integration tests: TEST_DATABASE_URL is not set`).
-- `npm run test:integration` (with `DATABASE_URL` + `TEST_DATABASE_URL` from `.env`) → **PASS** (`1` file, `8/8` tests in `9.99s`).
-- Live smoke test (`next start -p 3000`):
-  - `POST /api/eval/token` (`{"diet":"veg","allergens":["nuts"],"city":"Bangalore","budget":500}`) → **`HTTP 200`**, returned `twg_eval_...` token.
-  - `GET /api/profile` (`Authorization: Bearer <token>`) → **`HTTP 200`**, returned fresh eval profile with `is_eval: true`, `city: "Bengaluru"`, `address_text: "Default Bengaluru Centre"`, `address_lat: 12.968`, `address_lng: 77.5871`, `diet: "veg"`, `allergens: ["peanut","tree_nut"]`, `default_budget_inr: 500`.
+- `npm run typecheck` (`tsc --noEmit`) → **PASS** (`0` errors).
+- `npm run test:unit` (`vitest run tests/unit`) → **PASS** (`3` files, `32/32` tests in `6.32s`).
+- `npm run test:integration` (`vitest run tests/integration`, with `.env` loaded) → **PASS** (`2` files, `18/18` tests in `24.13s`).
+- `npm run build` (`next build`) → **PASS** (all `14` dynamic API routes compiled and built).
 
-### Deviations from Plan
-- Dev Postgres host port changed from `5432` to `5434` in `docker-compose.yml`, `.env.example`, and `README.md` to avoid conflict with the local Windows Postgres service on `5432`.
-- Added `if (handle)` guard in `tests/integration/phase1.test.ts` teardown so missing `TEST_DATABASE_URL` refusal prints cleanly without a secondary `handle.close()` TypeError.
+### Important Security / Trust Limitation
+- **Acknowledgement flags (`confirm_high_value`, `confirm_over_budget`) cannot prove a human agreed when an external MCP client sends them.** They guarantee explicit structured confirmation in code against accidental/unflagged ordering, and Genie's UI (Phase 4) will gate them behind an explicit human turn, but an external autonomous MCP client holds the bearer token and can pass those booleans directly.
 
-### Notes / Not Started
-- Docker Desktop binary was located at `C:\Users\dronn\AppData\Local\Programs\DockerDesktop\resources\bin` (was not yet in the current shell session's `PATH`).
-- `npm run test:integration` expects `TEST_DATABASE_URL` (and `DATABASE_URL`) exported into the shell environment.
-- `npm install` reported 11 transitive audit advisories; not force-upgraded.
-- Phases 2–6 have **not** been started.
+### Deviations & Unfinished Items
+- **Deviations:** Two test fixture assumptions in `tests/integration/phase2.test.ts` were adjusted after initial run caught real dataset behavior:
+  - Tested `only_open=false` for closed restaurant `R013` with a `nonveg` user because `R013` (Street Food) has no `jain_friendly` dishes.
+  - Filtered `findDish` in the `max_eta: 90` test to `restaurants.city = 'Bengaluru'` because the unconstrained query picked a dish from another city (where `travel_minutes > 90`).
+  - Core logic was unchanged; no tests were weakened or skipped.
+- **Unfinished / Not Started:** Phases 3–6 (MCP server, Genie agent & UI, evals) are intentionally not started.

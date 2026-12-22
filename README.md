@@ -67,14 +67,26 @@ Returns HTTP `200`:
 
 Use the returned token as `Authorization: Bearer <token>` on `/api/profile` (and on `/mcp` in Phase 3).
 
-## Phase 1 API Endpoints
+## API Endpoints
 
+### Phase 1 (Auth, Profile, Eval Token)
 - `POST /api/auth/signup` — creates user + profile + session token (uses city default coords if omitted).
 - `POST /api/auth/login` — verifies password (`scrypt`), issues session token.
 - `POST /api/auth/logout` — revokes current token and clears cookie.
 - `GET /api/profile` — returns authenticated user's profile.
-- `PUT /api/profile` / `PATCH /api/profile` — updates authenticated user's profile.
+- `PUT /api/profile` / `PATCH /api/profile` — updates authenticated user's profile (locked partial update).
 - `POST /api/eval/token` — creates a fresh eval user and returns `{ "token": "..." }` (HTTP `200`).
+
+### Phase 2 (Commerce API — all require auth)
+- `GET /api/restaurants` — search with filters (`city`, `cuisine`, `diet`, `allergens`, `min_price`/`max_price`, `min_rating`, `min_spice`/`max_spice`, `max_eta`, `only_open`, `price_band`, `q`, `limit`, `offset`).
+- `GET /api/restaurants/[id]/menu` — safe, diet/allergen-filtered menu (`restaurants.description` is never returned).
+- `GET /api/cart`, `DELETE /api/cart` — view or clear active cart.
+- `POST /api/cart/items` — add item (`quantity` capped at `50`; persists tightened request constraints on cart).
+- `PATCH /api/cart/items/[dishId]`, `DELETE /api/cart/items/[dishId]` — update quantity or remove item.
+- `POST /api/orders/preview` — validate cart + hard `max_total`/`max_eta` limits and issue single-use `confirmation_id` (`10 min` TTL).
+- `POST /api/orders` — atomically place order with `confirmation_id` (and independent `confirm_high_value` / `confirm_over_budget` flags when required).
+- `GET /api/orders`, `GET /api/orders/[id]` — list or track orders (timestamp-based simulator: `30s` `ACCEPTED`, `120s` `PREPARING`, `240s` `OUT_FOR_DELIVERY`, `420s` `DELIVERED`; override speed with `ORDER_SIMULATOR_SPEED`).
+- `POST /api/orders/[id]/cancel` — cancel orders in `PLACED` or `ACCEPTED` status.
 
 ## Assumptions & Data Notes
 

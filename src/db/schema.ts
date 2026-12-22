@@ -161,12 +161,31 @@ export const carts = pgTable(
     restaurantId: text("restaurant_id").references(() => restaurants.id),
     status: text("status").notNull().default("active"),
     version: integer("version").notNull().default(1),
+    constraintDiet: text("constraint_diet"),
+    constraintAllergens: text("constraint_allergens")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    constraintMaxTotalInr: integer("constraint_max_total_inr"),
+    constraintMaxEtaMinutes: integer("constraint_max_eta_minutes"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     check("carts_status_valid", sql`${t.status} IN ('active','checked_out')`),
     check("carts_version_positive", sql`${t.version} > 0`),
+    check(
+      "carts_constraint_diet_valid",
+      sql`${t.constraintDiet} IS NULL OR ${t.constraintDiet} IN ('veg','jain','eggetarian','nonveg')`,
+    ),
+    check(
+      "carts_constraint_max_total_positive",
+      sql`${t.constraintMaxTotalInr} IS NULL OR ${t.constraintMaxTotalInr} > 0`,
+    ),
+    check(
+      "carts_constraint_max_eta_positive",
+      sql`${t.constraintMaxEtaMinutes} IS NULL OR ${t.constraintMaxEtaMinutes} > 0`,
+    ),
     uniqueIndex("carts_one_active_per_user_uidx")
       .on(t.userId)
       .where(sql`${t.status} = 'active'`),
