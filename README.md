@@ -2,6 +2,9 @@
 
 TypeScript + Next.js + Postgres (Drizzle / `pg`) + MCP server (`mcp-handler` v2 + `@modelcontextprotocol/server` v2).
 
+- **Live URL:** https://twiggygenie-eight.vercel.app
+- **Live MCP endpoint:** `https://twiggygenie-eight.vercel.app/mcp` (Streamable HTTP, Bearer auth required)
+
 > Phases 1–3 are API and MCP only (no UI yet).
 
 ## Local Setup
@@ -48,7 +51,7 @@ TypeScript + Next.js + Postgres (Drizzle / `pg`) + MCP server (`mcp-handler` v2 
 ### 1. Test / Eval Token (no auth required)
 
 ```bash
-curl -X POST http://localhost:3000/api/eval/token \
+curl -X POST https://twiggygenie-eight.vercel.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bangalore","budget":500}'
 ```
@@ -102,7 +105,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 {
   "mcpServers": {
     "twiggy": {
-      "url": "https://<your-app>.vercel.app/mcp",
+      "url": "https://twiggygenie-eight.vercel.app/mcp",
       "headers": {
         "Authorization": "Bearer <YOUR_TOKEN>"
       }

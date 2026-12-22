@@ -20,3 +20,4 @@ Thumbs.db
 # Coverage & TypeScript build info
 coverage/
 *.tsbuildinfo
+.neon

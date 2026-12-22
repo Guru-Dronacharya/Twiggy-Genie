@@ -7,7 +7,18 @@ Updated: 2026-12-22
 - Phase 2: `b1a4c71` (commerce core, REST API, persisted cart constraints, simulator, tests) + `547f8be` (CAS `listOrders`, global lock order `confirmations -> profiles -> carts`, cart constraint persistence on remove-last / rejected add/update).
 - `.env` confirmed gitignored and never committed.
 
-## Phase 3: Complete Locally & Verified (Manual Vercel + Neon Deploy Next)
+## Phase 3: Complete & Deployed Live
+
+- **Live URL:** `https://twiggygenie-eight.vercel.app`
+- **Live MCP endpoint:** `https://twiggygenie-eight.vercel.app/mcp`
+- **Neon `production` catalog verified (read-only):** `restaurants = 120`, `dishes = 3000`.
+- **Live smoke test passed:**
+  - `POST /mcp` without auth → `401`
+  - `POST /mcp` with bad token → `401`
+  - `POST /api/eval/token` → `200` (`twg_eval_...`)
+  - `GET /api/profile` → `200` (`Bengaluru`, `veg`, `["peanut"]`, `default_budget_inr: 500`)
+  - Real `@modelcontextprotocol/client` v2 over Streamable HTTP → `listTools()` returned all `10` tools; `search_restaurants` returned safe `sample_dishes` with `has description key: false`; `view_cart` returned `items: 0`.
+- **Neon CLI cleanup:** Removed unused `neon.ts` and uninstalled unused `@neon/config` and `@neon/env` (kept `.neon` in `.gitignore` for local CLI link file).
 
 ### Built
 - **Packages (v2):** `mcp-handler@^2.6.0`, `@modelcontextprotocol/server@^2.6.0`, `zod@^4.6.7`, and dev dep `@modelcontextprotocol/client@^2.6.0`.
@@ -43,4 +54,4 @@ Updated: 2026-12-22
 
 ### Deviations & Unfinished Items
 - **Deviations:** Extracted `src/core/errors.ts` (tiny class move, re-exported from `src/core/users.ts`) to avoid a circular import between `auth.ts` and `users.ts`. Also added optional `constraints` param to `removeFromCart` so `update_cart_item` with `quantity: 0` preserves any newly tightened constraints passed alongside removal.
-- **Unfinished / Next Manual Step:** Live deployment to Vercel + Neon (Singapore) must be completed by hand (steps provided in `README.md`). Phases 4–6 (Genie agent/UI, evals) are intentionally not started.
+- **Unfinished / Next:** Phases 4–6 (Genie agent & web UI, evals) are intentionally not started.
