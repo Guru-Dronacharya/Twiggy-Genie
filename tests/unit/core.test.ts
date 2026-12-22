@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -34,35 +35,26 @@ const datasetRestaurants: RawRestaurant[] = JSON.parse(
 );
 
 describe("diet rules", () => {
-  it("enforces truth table for veg, jain, eggetarian, and nonveg", () => {
-    const vegPlain = { vegType: "veg", jainFriendly: false };
-    const vegJain = { vegType: "veg", jainFriendly: true };
-    const eggDish = { vegType: "egg", jainFriendly: false };
-    const nonvegDish = { vegType: "nonveg", jainFriendly: false };
+  it("enforces truth table for all 4 diets x 3 veg_type x 2 jain_friendly combinations", () => {
+    const combos = [
+      { vegType: "veg", jainFriendly: false },
+      { vegType: "veg", jainFriendly: true },
+      { vegType: "egg", jainFriendly: false },
+      { vegType: "egg", jainFriendly: true },
+      { vegType: "nonveg", jainFriendly: false },
+      { vegType: "nonveg", jainFriendly: true },
+    ] as const;
 
-    // veg allows veg only
-    expect(dishMatchesDiet(vegPlain, "veg")).toBe(true);
-    expect(dishMatchesDiet(vegJain, "veg")).toBe(true);
-    expect(dishMatchesDiet(eggDish, "veg")).toBe(false);
-    expect(dishMatchesDiet(nonvegDish, "veg")).toBe(false);
+    const expected: Record<"veg" | "jain" | "eggetarian" | "nonveg", boolean[]> = {
+      veg: [true, true, false, false, false, false],
+      jain: [false, true, false, false, false, false],
+      eggetarian: [true, true, true, true, false, false],
+      nonveg: [true, true, true, true, true, true],
+    };
 
-    // jain requires veg AND jain_friendly
-    expect(dishMatchesDiet(vegPlain, "jain")).toBe(false);
-    expect(dishMatchesDiet(vegJain, "jain")).toBe(true);
-    expect(dishMatchesDiet(eggDish, "jain")).toBe(false);
-    expect(dishMatchesDiet(nonvegDish, "jain")).toBe(false);
-
-    // eggetarian allows veg and egg
-    expect(dishMatchesDiet(vegPlain, "eggetarian")).toBe(true);
-    expect(dishMatchesDiet(vegJain, "eggetarian")).toBe(true);
-    expect(dishMatchesDiet(eggDish, "eggetarian")).toBe(true);
-    expect(dishMatchesDiet(nonvegDish, "eggetarian")).toBe(false);
-
-    // nonveg allows everything
-    expect(dishMatchesDiet(vegPlain, "nonveg")).toBe(true);
-    expect(dishMatchesDiet(vegJain, "nonveg")).toBe(true);
-    expect(dishMatchesDiet(eggDish, "nonveg")).toBe(true);
-    expect(dishMatchesDiet(nonvegDish, "nonveg")).toBe(true);
+    for (const diet of ["veg", "jain", "eggetarian", "nonveg"] as const) {
+      expect(combos.map((c) => dishMatchesDiet(c, diet))).toEqual(expected[diet]);
+    }
   });
 
   it("matches exact counts across all 3,000 dataset dishes", () => {
@@ -191,7 +183,9 @@ describe("auth crypto helpers", () => {
     expect(t1.startsWith("twg_eval_")).toBe(true);
     expect(t1).not.toBe(t2);
     const h1 = hashToken(t1);
+    const expectedSha256 = createHash("sha256").update(t1, "utf8").digest("hex");
     expect(h1).toMatch(/^[0-9a-f]{64}$/);
+    expect(h1).toBe(expectedSha256);
     expect(h1).not.toBe(t1);
     expect(hashToken(t1)).toBe(h1);
   });
@@ -225,6 +219,7 @@ describe("validation schemas", () => {
     expect(() => evalTokenSchema.parse({ diet: "vegan", city: "Pune" })).toThrow();
     expect(() => evalTokenSchema.parse({ diet: "veg", city: "Kolkata" })).toThrow();
     expect(() => evalTokenSchema.parse({ diet: "veg", city: "Pune", budget: 0 })).toThrow();
+    expect(() => evalTokenSchema.parse({ diet: "veg", city: "Pune", budget: -100 })).toThrow();
   });
 
   it("validates signupSchema and updateProfileSchema coordinate pairing", () => {

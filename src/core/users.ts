@@ -215,69 +215,84 @@ export async function updateProfileByUserId(
   userId: string,
   input: UpdateProfileInput,
 ): Promise<ProfileDTO> {
-  const existingRows = await db
-    .select({ user: users, profile: profiles })
-    .from(users)
-    .innerJoin(profiles, eq(profiles.userId, users.id))
-    .where(eq(users.id, userId))
-    .limit(1);
+  return await db.transaction(async (tx) => {
+    const [existingProfile] = await tx
+      .select()
+      .from(profiles)
+      .where(eq(profiles.userId, userId))
+      .for("update")
+      .limit(1);
 
-  const existing = existingRows[0];
-  if (!existing) {
-    throw new CoreError("NOT_FOUND", "Profile not found.", 404);
-  }
+    if (!existingProfile) {
+      throw new CoreError("NOT_FOUND", "Profile not found.", 404);
+    }
 
-  const nextCity = input.city ?? (existing.profile.city as City);
-  const cityChanged = input.city !== undefined && input.city !== existing.profile.city;
-  const hasExplicitCoords = input.address_lat !== undefined && input.address_lng !== undefined;
+    const [user] = await tx
+      .select({ id: users.id, email: users.email, isEval: users.isEval })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
 
-  let nextLat = existing.profile.addressLat;
-  let nextLng = existing.profile.addressLng;
-  if (hasExplicitCoords) {
-    nextLat = input.address_lat!;
-    nextLng = input.address_lng!;
-  } else if (cityChanged) {
-    const coords = DEFAULT_CITY_COORDS[nextCity];
-    nextLat = coords.lat;
-    nextLng = coords.lng;
-  }
+    if (!user) {
+      throw new CoreError("NOT_FOUND", "Profile not found.", 404);
+    }
 
-  const nextAddressText =
-    input.address_text ??
-    (cityChanged && !hasExplicitCoords
-      ? getDefaultAddressForCity(nextCity).addressText
-      : existing.profile.addressText);
-
-  const nextAllergens =
-    input.allergens !== undefined
-      ? normalizeAllergens(input.allergens)
-      : existing.profile.allergens;
-
-  const [updated] = await db
-    .update(profiles)
-    .set({
-      displayName:
-        input.display_name !== undefined ? input.display_name : existing.profile.displayName,
-      city: nextCity,
-      addressText: nextAddressText,
-      addressLat: nextLat,
-      addressLng: nextLng,
-      diet: input.diet ?? existing.profile.diet,
-      allergens: nextAllergens,
-      defaultBudgetInr:
-        input.default_budget_inr !== undefined
-          ? input.default_budget_inr
-          : existing.profile.defaultBudgetInr,
+    // Build patch strictly from fields present in the request so concurrent
+    // partial updates cannot overwrite untouched columns.
+    const patch: Partial<typeof profiles.$inferInsert> = {
       updatedAt: new Date(),
-    })
-    .where(eq(profiles.userId, userId))
-    .returning();
+    };
 
-  if (!updated) {
-    throw new CoreError("NOT_FOUND", "Profile not found.", 404);
-  }
+    if (input.display_name !== undefined) {
+      patch.displayName = input.display_name;
+    }
 
-  return toProfileDTO(existing.user, updated);
+    if (input.diet !== undefined) {
+      patch.diet = input.diet;
+    }
+
+    if (input.allergens !== undefined) {
+      patch.allergens = normalizeAllergens(input.allergens);
+    }
+
+    if (input.default_budget_inr !== undefined) {
+      patch.defaultBudgetInr = input.default_budget_inr;
+    }
+
+    const hasExplicitCoords = input.address_lat !== undefined && input.address_lng !== undefined;
+    const cityChanged = input.city !== undefined && input.city !== existingProfile.city;
+
+    if (input.city !== undefined) {
+      patch.city = input.city;
+    }
+
+    if (hasExplicitCoords) {
+      patch.addressLat = input.address_lat!;
+      patch.addressLng = input.address_lng!;
+    } else if (cityChanged && input.city !== undefined) {
+      const coords = DEFAULT_CITY_COORDS[input.city];
+      patch.addressLat = coords.lat;
+      patch.addressLng = coords.lng;
+    }
+
+    if (input.address_text !== undefined) {
+      patch.addressText = input.address_text;
+    } else if (cityChanged && !hasExplicitCoords && input.city !== undefined) {
+      patch.addressText = getDefaultAddressForCity(input.city).addressText;
+    }
+
+    const [updated] = await tx
+      .update(profiles)
+      .set(patch)
+      .where(eq(profiles.userId, userId))
+      .returning();
+
+    if (!updated) {
+      throw new CoreError("NOT_FOUND", "Profile not found.", 404);
+    }
+
+    return toProfileDTO(user, updated);
+  });
 }
 
 /**
