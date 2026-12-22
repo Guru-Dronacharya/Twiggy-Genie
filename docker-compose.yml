@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: twiggy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: twiggy
+      POSTGRES_PASSWORD: twiggy_dev_password
+      POSTGRES_DB: twiggy_dev
+    ports:
+      - "5434:5432"
+    volumes:
+      - twiggy_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twiggy -d twiggy_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  postgres-test:
+    image: postgres:17-alpine
+    container_name: twiggy-postgres-test
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: twiggy_test
+      POSTGRES_PASSWORD: twiggy_test_password
+      POSTGRES_DB: twiggy_test
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twiggy_test -d twiggy_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  twiggy_pgdata:
