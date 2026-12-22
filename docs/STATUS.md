@@ -16,8 +16,8 @@ Updated: 2026-12-22
   - `constraints.ts`: diet strictness lattice (`jain > veg > eggetarian > nonveg`), additive allergen union, `min` tightening for `max_total`/`max_eta`, loosening clamping with `constraints_clamped` flag.
   - `eta.ts`: Haversine distance, `20 km/h` travel time with `5 min` floor, `MAX(prep_minutes)` across cart items.
   - `catalog.ts`: `searchRestaurants` and `getMenu` using explicit column projections (never selects `restaurants.description`).
-  - `cart.ts`: `viewCart`, `addToCart`, `updateCartItem`, `removeFromCart`, `clearCart` with race-safe `ensureLockedActiveCart` (`INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE`), row locking on every mutation, persisted cart constraints tightened on each call and reset on clear/empty/checkout, quantity cap `50`, single-restaurant cart rule, and live diet/allergen/closed/hard-limit checks.
-  - `orders.ts`: `previewOrder` (rejects empty cart with `409 CART_EMPTY`), `placeOrder` (locks confirmation, cart, and profile `FOR UPDATE`; validates stale/expired/used/price/address/diet/allergen/hard `max_total` & `max_eta`/independent `confirm_high_value` & `confirm_over_budget`; atomic single-use consume), `listOrders`, `trackOrder`, `cancelOrder` (`PLACED`/`ACCEPTED` only), deterministic forward-only `computeSimulatedStatus`.
+  - `cart.ts`: `viewCart`, `addToCart`, `updateCartItem`, `removeFromCart`, `clearCart` with race-safe `ensureLockedActiveCart` (`INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE`), consistent lock order (`profile FOR SHARE` → `cart FOR UPDATE`) on every mutation, persisted cart constraints tightened on each call (including when `add`/`update` is rejected by a guardrail, without modifying cart items or `restaurant_id`), kept when removing the last item (only `restaurant_id` resets), and reset on `clearCart` and checkout; quantity cap `50`, single-restaurant cart rule, and live diet/allergen/closed/hard-limit checks.
+  - `orders.ts`: `previewOrder` (rejects empty cart with `409 CART_EMPTY`), `placeOrder` (strict lock order `confirmations FOR UPDATE` → `profiles FOR UPDATE` → `carts FOR UPDATE`; validates stale/expired/used/price/address/diet/allergen/hard `max_total` & `max_eta`/independent `confirm_high_value` & `confirm_over_budget`; atomic single-use consume), `listOrders` (CAS status update with `WHERE status = read_status`, re-reads true state on race so concurrent cancels are never overwritten), `trackOrder`, `cancelOrder` (`PLACED`/`ACCEPTED` only), deterministic forward-only `computeSimulatedStatus`.
   - `validation.ts`: Zod schemas for all Phase 2 query/body inputs (incl. `max=50` quantity cap).
   - `users.ts` / `src/lib/http.ts`: added optional structured `details` field on `CoreError` responses.
 - **REST API routes (`src/app/api/`):**
@@ -27,15 +27,15 @@ Updated: 2026-12-22
   - All Phase 2 routes require authentication via `resolveAuth`.
 - **Tests:**
   - `tests/unit/phase2.test.ts` (13 tests)
-  - `tests/integration/phase2.test.ts` (10 tests)
+  - `tests/integration/phase2.test.ts` (13 tests — includes TDD tests for `listOrders` concurrent cancel CAS, `confirmations -> profiles -> carts` lock order + concurrent `add_to_cart`/`place_order`, keeping constraints on last-item removal, and saving tightened constraints on guardrail-rejected `add`/`update`)
   - Plus Phase 1 tests: `tests/unit/core.test.ts` (15), `tests/unit/testDbGuard.test.ts` (4), `tests/integration/phase1.test.ts` (8)
 
 ### Verification Results
 - `npx drizzle-kit generate --name cart_constraints` → **PASS** (`0001_cart_constraints.sql`).
 - `npm run db:migrate` → **PASS** (`migrations applied successfully!`).
 - `npm run typecheck` (`tsc --noEmit`) → **PASS** (`0` errors).
-- `npm run test:unit` (`vitest run tests/unit`) → **PASS** (`3` files, `32/32` tests in `6.32s`).
-- `npm run test:integration` (`vitest run tests/integration`, with `.env` loaded) → **PASS** (`2` files, `18/18` tests in `24.13s`).
+- `npm run test:unit` (`vitest run tests/unit`) → **PASS** (`3` files, `32/32` tests in `3.29s`).
+- `npm run test:integration` (`vitest run tests/integration`, with `.env` loaded) → **PASS** (`2` files, `21/21` tests in `14.19s`).
 - `npm run build` (`next build`) → **PASS** (all `14` dynamic API routes compiled and built).
 
 ### Important Security / Trust Limitation

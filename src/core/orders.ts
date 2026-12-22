@@ -461,23 +461,8 @@ export async function placeOrder(
 
     const snapshot = conf.snapshotJson as ConfirmationSnapshot;
 
-    // 2. Lock cart row and verify it is still active at the previewed version.
-    const [cart] = await tx
-      .select()
-      .from(carts)
-      .where(and(eq(carts.id, conf.cartId), eq(carts.userId, userId)))
-      .for("update")
-      .limit(1);
-
-    if (!cart || cart.status !== "active" || cart.version !== conf.cartVersion) {
-      throw new CoreError(
-        "CONFIRMATION_STALE",
-        "The cart changed after preview. Call preview_order again.",
-        409,
-      );
-    }
-
-    // 3. Lock profile row so diet, allergens, budget, and address cannot change mid-order.
+    // 2. Lock profile BEFORE cart to maintain global lock order:
+    //    confirmations -> profiles -> carts (prevents AB/BA deadlocks with addToCart/updateCartItem/previewOrder).
     const [profile] = await tx
       .select({
         diet: profiles.diet,
@@ -494,6 +479,22 @@ export async function placeOrder(
 
     if (!profile) {
       throw new CoreError("NOT_FOUND", "Profile not found.", 404);
+    }
+
+    // 3. Lock cart row and verify it is still active at the previewed version.
+    const [cart] = await tx
+      .select()
+      .from(carts)
+      .where(and(eq(carts.id, conf.cartId), eq(carts.userId, userId)))
+      .for("update")
+      .limit(1);
+
+    if (!cart || cart.status !== "active" || cart.version !== conf.cartVersion) {
+      throw new CoreError(
+        "CONFIRMATION_STALE",
+        "The cart changed after preview. Call preview_order again.",
+        409,
+      );
     }
 
     // Delivery address change after preview invalidates the confirmation.
@@ -848,12 +849,30 @@ export async function listOrders(
     );
     let currentOrder = row.order;
     if (nextStatus !== row.order.status) {
+      // Compare-and-swap: only advance if status still matches what we read,
+      // so a concurrent cancel is never overwritten.
       const [updated] = await db
         .update(orders)
         .set({ status: nextStatus, updatedAt: now })
-        .where(and(eq(orders.id, row.order.id), eq(orders.userId, userId)))
+        .where(
+          and(
+            eq(orders.id, row.order.id),
+            eq(orders.userId, userId),
+            eq(orders.status, row.order.status),
+          ),
+        )
         .returning();
-      if (updated) currentOrder = updated;
+
+      if (updated) {
+        currentOrder = updated;
+      } else {
+        const [fresh] = await db
+          .select()
+          .from(orders)
+          .where(and(eq(orders.id, row.order.id), eq(orders.userId, userId)))
+          .limit(1);
+        if (fresh) currentOrder = fresh;
+      }
     }
     results.push(await hydrateOrderDTO(db, currentOrder, row.restaurantName));
   }

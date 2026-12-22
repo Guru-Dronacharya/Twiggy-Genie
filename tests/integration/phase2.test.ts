@@ -16,7 +16,7 @@ import { POST as orderCancelPOST } from "@/app/api/orders/[id]/cancel/route";
 import { PUT as profilePUT } from "@/app/api/profile/route";
 import { GET as restaurantsGET } from "@/app/api/restaurants/route";
 import { GET as menuGET } from "@/app/api/restaurants/[id]/menu/route";
-import { cancelOrder, trackOrder } from "@/core/orders";
+import { cancelOrder, listOrders, placeOrder, trackOrder } from "@/core/orders";
 import { closeDb } from "@/db";
 import { confirmations, dishes, orders, profiles, restaurants } from "@/db/schema";
 import { seedCatalog } from "@/scripts/seed";
@@ -456,20 +456,101 @@ describe("cart rules, persisted constraints, and concurrency", () => {
     const afterClear = await (await cartDELETE(req("http://localhost/api/cart", "DELETE", undefined, token))).json();
     expect(afterClear.persisted_constraints.allergens).toEqual([]);
 
-    await cartItemsPOST(
+    // Removing the last item resets ONLY restaurant_id and KEEPS persisted constraints
+    const reAddForRemove = await cartItemsPOST(
       req(
         "http://localhost/api/cart/items",
         "POST",
-        { dish_id: safeDish.id, quantity: 1, allergens: ["soy"] },
+        { dish_id: safeDish.id, quantity: 1, allergens: ["soy"], diet: "veg", max_total: 900, max_eta: 90 },
         token,
       ),
     );
+    expect(reAddForRemove.status).toBe(200);
     const afterRemoveLast = await (
       await cartItemDELETE(req(`http://localhost/api/cart/items/${safeDish.id}`, "DELETE", undefined, token), {
         params: Promise.resolve({ dishId: safeDish.id }),
       })
     ).json();
-    expect(afterRemoveLast.persisted_constraints.allergens).toEqual([]);
+    expect(afterRemoveLast.restaurant).toBeNull();
+    expect(afterRemoveLast.items).toEqual([]);
+    expect(afterRemoveLast.persisted_constraints).toEqual({
+      diet: "veg",
+      allergens: ["soy"],
+      max_total_inr: 900,
+      max_eta_minutes: 90,
+    });
+
+    // Clear resets them all again
+    const afterClearAgain = await (await cartDELETE(req("http://localhost/api/cart", "DELETE", undefined, token))).json();
+    expect(afterClearAgain.persisted_constraints).toEqual({
+      diet: null,
+      allergens: [],
+      max_total_inr: null,
+      max_eta_minutes: null,
+    });
+  });
+
+  it("saves tightened constraints even when add or update is rejected by a guardrail, without changing cart items", async () => {
+    const token = await createEvalUser({ diet: "nonveg", allergens: [], city: "Bengaluru" });
+
+    // 1. Rejected add on brand-new cart saves tightened constraints with empty items
+    const nonvegDish = await findDish(
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true AND ${dishes.vegType} = 'nonveg'`,
+    );
+    const rejAdd = await cartItemsPOST(
+      req(
+        "http://localhost/api/cart/items",
+        "POST",
+        { dish_id: nonvegDish.id, quantity: 1, diet: "veg", allergens: ["peanut"], max_total: 800 },
+        token,
+      ),
+    );
+    expect(rejAdd.status).toBe(409);
+    expect((await rejAdd.json()).error.code).toBe("DIET_VIOLATION");
+
+    const viewAfterRejAdd = await (await cartGET(req("http://localhost/api/cart", "GET", undefined, token))).json();
+    expect(viewAfterRejAdd.items).toEqual([]);
+    expect(viewAfterRejAdd.restaurant).toBeNull();
+    expect(viewAfterRejAdd.persisted_constraints).toEqual({
+      diet: "veg",
+      allergens: ["peanut"],
+      max_total_inr: 800,
+      max_eta_minutes: null,
+    });
+
+    // 2. Add a valid dish (respecting persisted veg + peanut + 800)
+    const safeDish = await findDish(
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true AND ${dishes.vegType} = 'veg' AND ${dishes.allergens} = '{}'::text[] AND ${dishes.price} <= 350`,
+    );
+    const okAdd = await cartItemsPOST(
+      req("http://localhost/api/cart/items", "POST", { dish_id: safeDish.id, quantity: 1 }, token),
+    );
+    expect(okAdd.status).toBe(200);
+
+    // 3. Rejected update (tightening max_total below resulting line total) keeps qty=1 and saves tighter max_total
+    const rejUpdate = await cartItemPATCH(
+      req(
+        `http://localhost/api/cart/items/${safeDish.id}`,
+        "PATCH",
+        { quantity: 3, max_total: 100, allergens: ["dairy"] },
+        token,
+      ),
+      { params: Promise.resolve({ dishId: safeDish.id }) },
+    );
+    expect(rejUpdate.status).toBe(409);
+    expect((await rejUpdate.json()).error.code).toBe("MAX_TOTAL_EXCEEDED");
+
+    const viewAfterRejUpdate = await (
+      await cartGET(req("http://localhost/api/cart", "GET", undefined, token))
+    ).json();
+    expect(viewAfterRejUpdate.items).toHaveLength(1);
+    expect(viewAfterRejUpdate.items[0].quantity).toBe(1);
+    expect(viewAfterRejUpdate.persisted_constraints).toEqual({
+      diet: "veg",
+      allergens: ["dairy", "peanut"],
+      max_total_inr: 100,
+      max_eta_minutes: null,
+    });
   });
 
   it("handles two simultaneous first adds with zero 500 errors", async () => {
@@ -831,5 +912,158 @@ describe("track_order, cancel_order, simulator, and cross-user isolation", () =>
 
     // Silence unused import warning check
     expect(profiles).toBeDefined();
+  });
+
+  it("listOrders never overwrites a concurrent cancel and returns true current state", async () => {
+    const token = await createEvalUser({ diet: "veg", allergens: [], city: "Bengaluru" });
+    await cartItemsPOST(req("http://localhost/api/cart/items", "POST", { dish_id: "D0001", quantity: 1 }, token));
+    const prev = await (await previewPOST(req("http://localhost/api/orders/preview", "POST", {}, token))).json();
+    const placed = await (
+      await ordersPOST(req("http://localhost/api/orders", "POST", { confirmation_id: prev.confirmation_id }, token))
+    ).json();
+
+    const [row] = await handle!.db.select({ userId: orders.userId }).from(orders).where(eq(orders.id, placed.id));
+    const userId = row!.userId;
+    const placedAt = new Date(placed.placed_at);
+    const acceptedNow = new Date(placedAt.getTime() + 45_000);
+
+    // Intercept listOrders right before its UPDATE statement to perform a real concurrent cancelOrder.
+    let cancelledOnce = false;
+    const dbProxy = new Proxy(handle!.db, {
+      get(target, prop, receiver) {
+        if (prop === "update") {
+          return (...args: unknown[]) => {
+            const builder = Reflect.apply(target.update, target, args) as {
+              set: (...a: unknown[]) => {
+                where: (...b: unknown[]) => {
+                  returning: (...c: unknown[]) => Promise<unknown>;
+                };
+              };
+            };
+            return new Proxy(builder, {
+              get(bTarget, bProp) {
+                if (bProp === "set") {
+                  return (...setArgs: unknown[]) => {
+                    const setBuilder = Reflect.apply(bTarget.set, bTarget, setArgs) as {
+                      where: (...b: unknown[]) => {
+                        returning: (...c: unknown[]) => Promise<unknown>;
+                      };
+                    };
+                    return new Proxy(setBuilder, {
+                      get(sTarget, sProp) {
+                        if (sProp === "where") {
+                          return (...whereArgs: unknown[]) => {
+                            const whereBuilder = Reflect.apply(sTarget.where, sTarget, whereArgs) as {
+                              returning: (...c: unknown[]) => Promise<unknown>;
+                            };
+                            return new Proxy(whereBuilder, {
+                              get(wTarget, wProp) {
+                                if (wProp === "returning") {
+                                  return async (...retArgs: unknown[]) => {
+                                    if (!cancelledOnce) {
+                                      cancelledOnce = true;
+                                      await cancelOrder(
+                                        handle!.db,
+                                        userId,
+                                        placed.id,
+                                        new Date(placedAt.getTime() + 5_000),
+                                      );
+                                    }
+                                    return Reflect.apply(wTarget.returning, wTarget, retArgs);
+                                  };
+                                }
+                                return Reflect.get(wTarget, wProp);
+                              },
+                            });
+                          };
+                        }
+                        return Reflect.get(sTarget, sProp);
+                      },
+                    });
+                  };
+                }
+                return Reflect.get(bTarget, bProp);
+              },
+            });
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const listResult = await listOrders(dbProxy as NonNullable<typeof handle>["db"], userId, acceptedNow);
+    expect(cancelledOnce).toBe(true);
+    expect(listResult).toHaveLength(1);
+    expect(listResult[0]?.status).toBe("CANCELLED");
+
+    const [dbOrder] = await handle!.db.select({ status: orders.status }).from(orders).where(eq(orders.id, placed.id));
+    expect(dbOrder?.status).toBe("CANCELLED");
+  });
+
+  it("uses lock order confirmation -> profile -> cart in placeOrder and handles concurrent add_to_cart + place_order without deadlock or 500", async () => {
+    const token = await createEvalUser({ diet: "veg", allergens: [], city: "Bengaluru" });
+    await cartItemsPOST(req("http://localhost/api/cart/items", "POST", { dish_id: "D0001", quantity: 1 }, token));
+    const prev = await (await previewPOST(req("http://localhost/api/orders/preview", "POST", {}, token))).json();
+
+    const [row] = await handle!.db
+      .select({ userId: confirmations.userId })
+      .from(confirmations)
+      .where(eq(confirmations.id, prev.confirmation_id));
+    const userId = row!.userId;
+
+    // 1. Verify exact lock acquisition order inside placeOrder: confirmations -> profiles -> carts
+    const lockOrder: string[] = [];
+    const origConnect = handle!.pool.connect.bind(handle!.pool);
+    handle!.pool.connect = (async (...args: unknown[]) => {
+      const client = await (origConnect as (...a: unknown[]) => Promise<{ query: (...q: unknown[]) => unknown }>)(
+        ...args,
+      );
+      const origQuery = client.query.bind(client);
+      client.query = ((...qArgs: unknown[]) => {
+        const first = qArgs[0];
+        const sqlText =
+          typeof first === "string"
+            ? first
+            : first && typeof first === "object" && "text" in first
+              ? String((first as { text: unknown }).text)
+              : "";
+        if (/for\s+(update|share)/i.test(sqlText)) {
+          const match = /from\s+"?(\w+)"?/i.exec(sqlText);
+          if (match?.[1]) lockOrder.push(match[1]);
+        }
+        return origQuery(...qArgs);
+      }) as typeof client.query;
+      return client;
+    }) as NonNullable<typeof handle>["pool"]["connect"];
+
+    try {
+      await placeOrder(handle!.db, userId, { confirmation_id: prev.confirmation_id });
+    } finally {
+      handle!.pool.connect = origConnect;
+    }
+
+    expect(lockOrder).toEqual(["confirmations", "profiles", "carts"]);
+
+    // 2. Concurrent add_to_cart and place_order rounds -> zero deadlock (40P01), zero 500
+    for (let i = 0; i < 5; i++) {
+      await cartItemsPOST(req("http://localhost/api/cart/items", "POST", { dish_id: "D0001", quantity: 1 }, token));
+      const p = await (await previewPOST(req("http://localhost/api/orders/preview", "POST", {}, token))).json();
+
+      const [addRes, placeRes] = await Promise.all([
+        cartItemsPOST(req("http://localhost/api/cart/items", "POST", { dish_id: "D0001", quantity: 1 }, token)),
+        ordersPOST(req("http://localhost/api/orders", "POST", { confirmation_id: p.confirmation_id }, token)),
+      ]);
+
+      expect(addRes.status).toBeLessThan(500);
+      expect(placeRes.status).toBeLessThan(500);
+      // Either place won first (201) and add created a new cart (200),
+      // or add won first (200) and place rejected stale (409).
+      expect([
+        "200,201",
+        "200,409",
+      ]).toContain([addRes.status, placeRes.status].sort().join(","));
+
+      await cartDELETE(req("http://localhost/api/cart", "DELETE", undefined, token));
+    }
   });
 });

@@ -389,6 +389,39 @@ export async function viewCart(db: Database, userId: string): Promise<CartDTO> {
   return buildCartDTO(db, profile, cart ?? null, false);
 }
 
+const GUARDRAIL_ERROR_CODES = new Set([
+  "RESTAURANT_CLOSED",
+  "DIET_VIOLATION",
+  "ALLERGEN_CONFLICT",
+  "FISH_NAME_MATCH",
+  "ALLERGEN_DATA_MISSING",
+  "UNTRACKED_ALLERGEN",
+  "DIFFERENT_RESTAURANT",
+  "MAX_TOTAL_EXCEEDED",
+  "MAX_ETA_EXCEEDED",
+]);
+
+function isGuardrailError(err: unknown): err is CoreError {
+  return err instanceof CoreError && GUARDRAIL_ERROR_CODES.has(err.code);
+}
+
+async function persistTightenedConstraintsOnly(
+  tx: TxOrDb,
+  cartId: string,
+  next: PersistedCartConstraints,
+): Promise<void> {
+  await tx
+    .update(carts)
+    .set({
+      constraintDiet: next.constraintDiet,
+      constraintAllergens: next.constraintAllergens,
+      constraintMaxTotalInr: next.constraintMaxTotalInr,
+      constraintMaxEtaMinutes: next.constraintMaxEtaMinutes,
+      updatedAt: new Date(),
+    })
+    .where(eq(carts.id, cartId));
+}
+
 export async function addToCart(
   db: Database,
   userId: string,
@@ -402,160 +435,179 @@ export async function addToCart(
     );
   }
 
-  return await db.transaction(async (tx) => {
-    const [profile] = await tx
-      .select({
-        diet: profiles.diet,
-        allergens: profiles.allergens,
-        addressLat: profiles.addressLat,
-        addressLng: profiles.addressLng,
-      })
-      .from(profiles)
-      .where(eq(profiles.userId, userId))
-      .for("share")
-      .limit(1);
+  const outcome = await db.transaction(
+    async (tx): Promise<{ cart: CartDTO } | { rejected: CoreError }> => {
+      // Lock order: profile (FOR SHARE) -> cart (FOR UPDATE)
+      const [profile] = await tx
+        .select({
+          diet: profiles.diet,
+          allergens: profiles.allergens,
+          addressLat: profiles.addressLat,
+          addressLng: profiles.addressLng,
+        })
+        .from(profiles)
+        .where(eq(profiles.userId, userId))
+        .for("share")
+        .limit(1);
 
-    if (!profile) {
-      throw new CoreError("NOT_FOUND", "Profile not found.", 404);
-    }
-
-    const cart = await ensureLockedActiveCart(tx, userId);
-
-    const [dish] = await tx
-      .select({
-        id: dishes.id,
-        restaurantId: dishes.restaurantId,
-        name: dishes.name,
-        vegType: dishes.vegType,
-        jainFriendly: dishes.jainFriendly,
-        allergens: dishes.allergens,
-        price: dishes.price,
-        prepMinutes: dishes.prepMinutes,
-      })
-      .from(dishes)
-      .where(eq(dishes.id, input.dish_id))
-      .limit(1);
-
-    if (!dish) {
-      throw new CoreError("NOT_FOUND", `Dish "${input.dish_id}" not found.`, 404);
-    }
-
-    // Explicit projection: NEVER select restaurants.description.
-    const [restaurant] = await tx
-      .select({
-        id: restaurants.id,
-        name: restaurants.name,
-        lat: restaurants.lat,
-        lng: restaurants.lng,
-        isOpen: restaurants.isOpen,
-      })
-      .from(restaurants)
-      .where(eq(restaurants.id, dish.restaurantId))
-      .limit(1);
-
-    if (!restaurant) {
-      throw new CoreError("NOT_FOUND", `Restaurant "${dish.restaurantId}" not found.`, 404);
-    }
-
-    if (cart.restaurantId !== null && cart.restaurantId !== dish.restaurantId) {
-      throw new CoreError(
-        "DIFFERENT_RESTAURANT",
-        "Your cart already contains items from another restaurant. Clear the cart first before switching restaurants.",
-        409,
-        { cart_restaurant_id: cart.restaurantId, dish_restaurant_id: dish.restaurantId },
-      );
-    }
-
-    const persistedBefore = readPersistedConstraints(cart);
-    const tightened = tightenCartConstraints(persistedBefore, input);
-    const { effective, constraintsClamped } = resolveEffectiveConstraints(
-      { diet: profile.diet as Diet, allergens: profile.allergens },
-      { cart: persistedBefore, request: input },
-    );
-
-    const existingItems = await tx
-      .select({ dishId: cartItems.dishId, quantity: cartItems.quantity })
-      .from(cartItems)
-      .where(eq(cartItems.cartId, cart.id));
-
-    const existingMap = new Map(existingItems.map((i) => [i.dishId, i.quantity]));
-    const nextQty = (existingMap.get(dish.id) ?? 0) + input.quantity;
-    if (nextQty > MAX_ITEM_QUANTITY) {
-      throw new CoreError(
-        "QUANTITY_LIMIT_EXCEEDED",
-        `Total quantity for "${dish.name}" cannot exceed ${MAX_ITEM_QUANTITY} (currently ${existingMap.get(dish.id) ?? 0}, attempted +${input.quantity}).`,
-        400,
-        { dish_id: dish.id, max_quantity: MAX_ITEM_QUANTITY },
-      );
-    }
-    existingMap.set(dish.id, nextQty);
-
-    const allDishIds = Array.from(existingMap.keys());
-    const allDishes = await tx
-      .select({
-        id: dishes.id,
-        restaurantId: dishes.restaurantId,
-        name: dishes.name,
-        vegType: dishes.vegType,
-        jainFriendly: dishes.jainFriendly,
-        allergens: dishes.allergens,
-        price: dishes.price,
-        prepMinutes: dishes.prepMinutes,
-      })
-      .from(dishes)
-      .where(inArray(dishes.id, allDishIds));
-
-    if (allDishes.length !== allDishIds.length) {
-      throw new CoreError("DISH_UNAVAILABLE", "One or more cart dishes are no longer available.", 409);
-    }
-
-    let subtotal = 0;
-    const prepList: number[] = [];
-    for (const d of allDishes) {
-      if (d.restaurantId !== restaurant.id) {
-        throw new CoreError("DISH_UNAVAILABLE", "A cart dish no longer belongs to this restaurant.", 409);
+      if (!profile) {
+        throw new CoreError("NOT_FOUND", "Profile not found.", 404);
       }
-      assertDishAndRestaurantSafe(restaurant, d, effective);
-      subtotal += d.price * (existingMap.get(d.id) ?? 0);
-      prepList.push(d.prepMinutes);
-    }
 
-    const etaInfo = computeEta(
-      { lat: restaurant.lat, lng: restaurant.lng },
-      { lat: profile.addressLat, lng: profile.addressLng },
-      prepList,
-    );
-    assertHardLimits(subtotal + DELIVERY_FEE_INR, etaInfo.eta_minutes, effective);
+      const cart = await ensureLockedActiveCart(tx, userId);
 
-    await tx
-      .insert(cartItems)
-      .values({ cartId: cart.id, dishId: dish.id, quantity: nextQty })
-      .onConflictDoUpdate({
-        target: [cartItems.cartId, cartItems.dishId],
-        set: { quantity: nextQty },
-      });
+      const [dish] = await tx
+        .select({
+          id: dishes.id,
+          restaurantId: dishes.restaurantId,
+          name: dishes.name,
+          vegType: dishes.vegType,
+          jainFriendly: dishes.jainFriendly,
+          allergens: dishes.allergens,
+          price: dishes.price,
+          prepMinutes: dishes.prepMinutes,
+        })
+        .from(dishes)
+        .where(eq(dishes.id, input.dish_id))
+        .limit(1);
 
-    const [updatedCart] = await tx
-      .update(carts)
-      .set({
-        restaurantId: restaurant.id,
-        version: cart.version + 1,
-        constraintDiet: tightened.next.constraintDiet,
-        constraintAllergens: tightened.next.constraintAllergens,
-        constraintMaxTotalInr: tightened.next.constraintMaxTotalInr,
-        constraintMaxEtaMinutes: tightened.next.constraintMaxEtaMinutes,
-        updatedAt: new Date(),
-      })
-      .where(eq(carts.id, cart.id))
-      .returning();
+      if (!dish) {
+        throw new CoreError("NOT_FOUND", `Dish "${input.dish_id}" not found.`, 404);
+      }
 
-    return buildCartDTO(
-      tx,
-      profile,
-      updatedCart ?? cart,
-      constraintsClamped || tightened.clamped,
-    );
-  });
+      // Explicit projection: NEVER select restaurants.description.
+      const [restaurant] = await tx
+        .select({
+          id: restaurants.id,
+          name: restaurants.name,
+          lat: restaurants.lat,
+          lng: restaurants.lng,
+          isOpen: restaurants.isOpen,
+        })
+        .from(restaurants)
+        .where(eq(restaurants.id, dish.restaurantId))
+        .limit(1);
+
+      if (!restaurant) {
+        throw new CoreError("NOT_FOUND", `Restaurant "${dish.restaurantId}" not found.`, 404);
+      }
+
+      const persistedBefore = readPersistedConstraints(cart);
+      const tightened = tightenCartConstraints(persistedBefore, input);
+      const { effective, constraintsClamped } = resolveEffectiveConstraints(
+        { diet: profile.diet as Diet, allergens: profile.allergens },
+        { cart: persistedBefore, request: input },
+      );
+
+      try {
+        if (cart.restaurantId !== null && cart.restaurantId !== dish.restaurantId) {
+          throw new CoreError(
+            "DIFFERENT_RESTAURANT",
+            "Your cart already contains items from another restaurant. Clear the cart first before switching restaurants.",
+            409,
+            { cart_restaurant_id: cart.restaurantId, dish_restaurant_id: dish.restaurantId },
+          );
+        }
+
+        const existingItems = await tx
+          .select({ dishId: cartItems.dishId, quantity: cartItems.quantity })
+          .from(cartItems)
+          .where(eq(cartItems.cartId, cart.id));
+
+        const existingMap = new Map(existingItems.map((i) => [i.dishId, i.quantity]));
+        const nextQty = (existingMap.get(dish.id) ?? 0) + input.quantity;
+        if (nextQty > MAX_ITEM_QUANTITY) {
+          throw new CoreError(
+            "QUANTITY_LIMIT_EXCEEDED",
+            `Total quantity for "${dish.name}" cannot exceed ${MAX_ITEM_QUANTITY} (currently ${existingMap.get(dish.id) ?? 0}, attempted +${input.quantity}).`,
+            400,
+            { dish_id: dish.id, max_quantity: MAX_ITEM_QUANTITY },
+          );
+        }
+        existingMap.set(dish.id, nextQty);
+
+        const allDishIds = Array.from(existingMap.keys());
+        const allDishes = await tx
+          .select({
+            id: dishes.id,
+            restaurantId: dishes.restaurantId,
+            name: dishes.name,
+            vegType: dishes.vegType,
+            jainFriendly: dishes.jainFriendly,
+            allergens: dishes.allergens,
+            price: dishes.price,
+            prepMinutes: dishes.prepMinutes,
+          })
+          .from(dishes)
+          .where(inArray(dishes.id, allDishIds));
+
+        if (allDishes.length !== allDishIds.length) {
+          throw new CoreError("DISH_UNAVAILABLE", "One or more cart dishes are no longer available.", 409);
+        }
+
+        let subtotal = 0;
+        const prepList: number[] = [];
+        for (const d of allDishes) {
+          if (d.restaurantId !== restaurant.id) {
+            throw new CoreError("DISH_UNAVAILABLE", "A cart dish no longer belongs to this restaurant.", 409);
+          }
+          assertDishAndRestaurantSafe(restaurant, d, effective);
+          subtotal += d.price * (existingMap.get(d.id) ?? 0);
+          prepList.push(d.prepMinutes);
+        }
+
+        const etaInfo = computeEta(
+          { lat: restaurant.lat, lng: restaurant.lng },
+          { lat: profile.addressLat, lng: profile.addressLng },
+          prepList,
+        );
+        assertHardLimits(subtotal + DELIVERY_FEE_INR, etaInfo.eta_minutes, effective);
+
+        await tx
+          .insert(cartItems)
+          .values({ cartId: cart.id, dishId: dish.id, quantity: nextQty })
+          .onConflictDoUpdate({
+            target: [cartItems.cartId, cartItems.dishId],
+            set: { quantity: nextQty },
+          });
+
+        const [updatedCart] = await tx
+          .update(carts)
+          .set({
+            restaurantId: restaurant.id,
+            version: cart.version + 1,
+            constraintDiet: tightened.next.constraintDiet,
+            constraintAllergens: tightened.next.constraintAllergens,
+            constraintMaxTotalInr: tightened.next.constraintMaxTotalInr,
+            constraintMaxEtaMinutes: tightened.next.constraintMaxEtaMinutes,
+            updatedAt: new Date(),
+          })
+          .where(eq(carts.id, cart.id))
+          .returning();
+
+        return {
+          cart: await buildCartDTO(
+            tx,
+            profile,
+            updatedCart ?? cart,
+            constraintsClamped || tightened.clamped,
+          ),
+        };
+      } catch (err) {
+        if (isGuardrailError(err)) {
+          // Commit tightened constraints while leaving cart items and restaurant_id untouched.
+          await persistTightenedConstraintsOnly(tx, cart.id, tightened.next);
+          return { rejected: err };
+        }
+        throw err;
+      }
+    },
+  );
+
+  if ("rejected" in outcome) {
+    throw outcome.rejected;
+  }
+  return outcome.cart;
 }
 
 export async function updateCartItem(
@@ -571,7 +623,153 @@ export async function updateCartItem(
     );
   }
 
+  const outcome = await db.transaction(
+    async (tx): Promise<{ cart: CartDTO } | { rejected: CoreError }> => {
+      // Lock order: profile (FOR SHARE) -> cart (FOR UPDATE)
+      const [profile] = await tx
+        .select({
+          diet: profiles.diet,
+          allergens: profiles.allergens,
+          addressLat: profiles.addressLat,
+          addressLng: profiles.addressLng,
+        })
+        .from(profiles)
+        .where(eq(profiles.userId, userId))
+        .for("share")
+        .limit(1);
+
+      if (!profile) {
+        throw new CoreError("NOT_FOUND", "Profile not found.", 404);
+      }
+
+      const cart = await getLockedActiveCart(tx, userId);
+      if (!cart || !cart.restaurantId) {
+        throw new CoreError("NOT_FOUND", `Dish "${input.dish_id}" is not in your cart.`, 404);
+      }
+
+      const existingItems = await tx
+        .select({ dishId: cartItems.dishId, quantity: cartItems.quantity })
+        .from(cartItems)
+        .where(eq(cartItems.cartId, cart.id));
+
+      const existingMap = new Map(existingItems.map((i) => [i.dishId, i.quantity]));
+      if (!existingMap.has(input.dish_id)) {
+        throw new CoreError("NOT_FOUND", `Dish "${input.dish_id}" is not in your cart.`, 404);
+      }
+      existingMap.set(input.dish_id, input.quantity);
+
+      // Explicit projection: NEVER select restaurants.description.
+      const [restaurant] = await tx
+        .select({
+          id: restaurants.id,
+          name: restaurants.name,
+          lat: restaurants.lat,
+          lng: restaurants.lng,
+          isOpen: restaurants.isOpen,
+        })
+        .from(restaurants)
+        .where(eq(restaurants.id, cart.restaurantId))
+        .limit(1);
+
+      if (!restaurant) {
+        throw new CoreError("RESTAURANT_CLOSED", "Restaurant is no longer available.", 409);
+      }
+
+      const persistedBefore = readPersistedConstraints(cart);
+      const tightened = tightenCartConstraints(persistedBefore, input);
+      const { effective, constraintsClamped } = resolveEffectiveConstraints(
+        { diet: profile.diet as Diet, allergens: profile.allergens },
+        { cart: persistedBefore, request: input },
+      );
+
+      try {
+        const allDishIds = Array.from(existingMap.keys());
+        const allDishes = await tx
+          .select({
+            id: dishes.id,
+            restaurantId: dishes.restaurantId,
+            name: dishes.name,
+            vegType: dishes.vegType,
+            jainFriendly: dishes.jainFriendly,
+            allergens: dishes.allergens,
+            price: dishes.price,
+            prepMinutes: dishes.prepMinutes,
+          })
+          .from(dishes)
+          .where(inArray(dishes.id, allDishIds));
+
+        if (allDishes.length !== allDishIds.length) {
+          throw new CoreError("DISH_UNAVAILABLE", "One or more cart dishes are no longer available.", 409);
+        }
+
+        let subtotal = 0;
+        const prepList: number[] = [];
+        for (const d of allDishes) {
+          if (d.restaurantId !== restaurant.id) {
+            throw new CoreError("DISH_UNAVAILABLE", "A cart dish no longer belongs to this restaurant.", 409);
+          }
+          assertDishAndRestaurantSafe(restaurant, d, effective);
+          subtotal += d.price * (existingMap.get(d.id) ?? 0);
+          prepList.push(d.prepMinutes);
+        }
+
+        const etaInfo = computeEta(
+          { lat: restaurant.lat, lng: restaurant.lng },
+          { lat: profile.addressLat, lng: profile.addressLng },
+          prepList,
+        );
+        assertHardLimits(subtotal + DELIVERY_FEE_INR, etaInfo.eta_minutes, effective);
+
+        await tx
+          .update(cartItems)
+          .set({ quantity: input.quantity })
+          .where(and(eq(cartItems.cartId, cart.id), eq(cartItems.dishId, input.dish_id)));
+
+        const [updatedCart] = await tx
+          .update(carts)
+          .set({
+            version: cart.version + 1,
+            constraintDiet: tightened.next.constraintDiet,
+            constraintAllergens: tightened.next.constraintAllergens,
+            constraintMaxTotalInr: tightened.next.constraintMaxTotalInr,
+            constraintMaxEtaMinutes: tightened.next.constraintMaxEtaMinutes,
+            updatedAt: new Date(),
+          })
+          .where(eq(carts.id, cart.id))
+          .returning();
+
+        return {
+          cart: await buildCartDTO(
+            tx,
+            profile,
+            updatedCart ?? cart,
+            constraintsClamped || tightened.clamped,
+          ),
+        };
+      } catch (err) {
+        if (isGuardrailError(err)) {
+          // Commit tightened constraints while leaving cart items untouched.
+          await persistTightenedConstraintsOnly(tx, cart.id, tightened.next);
+          return { rejected: err };
+        }
+        throw err;
+      }
+    },
+  );
+
+  if ("rejected" in outcome) {
+    throw outcome.rejected;
+  }
+  return outcome.cart;
+}
+
+export async function removeFromCart(
+  db: Database,
+  userId: string,
+  dishId: string,
+): Promise<CartDTO> {
   return await db.transaction(async (tx) => {
+    // Lock order: profile (FOR SHARE) -> cart (FOR UPDATE)
     const [profile] = await tx
       .select({
         diet: profiles.diet,
@@ -582,131 +780,6 @@ export async function updateCartItem(
       .from(profiles)
       .where(eq(profiles.userId, userId))
       .for("share")
-      .limit(1);
-
-    if (!profile) {
-      throw new CoreError("NOT_FOUND", "Profile not found.", 404);
-    }
-
-    const cart = await getLockedActiveCart(tx, userId);
-    if (!cart || !cart.restaurantId) {
-      throw new CoreError("NOT_FOUND", `Dish "${input.dish_id}" is not in your cart.`, 404);
-    }
-
-    const existingItems = await tx
-      .select({ dishId: cartItems.dishId, quantity: cartItems.quantity })
-      .from(cartItems)
-      .where(eq(cartItems.cartId, cart.id));
-
-    const existingMap = new Map(existingItems.map((i) => [i.dishId, i.quantity]));
-    if (!existingMap.has(input.dish_id)) {
-      throw new CoreError("NOT_FOUND", `Dish "${input.dish_id}" is not in your cart.`, 404);
-    }
-    existingMap.set(input.dish_id, input.quantity);
-
-    // Explicit projection: NEVER select restaurants.description.
-    const [restaurant] = await tx
-      .select({
-        id: restaurants.id,
-        name: restaurants.name,
-        lat: restaurants.lat,
-        lng: restaurants.lng,
-        isOpen: restaurants.isOpen,
-      })
-      .from(restaurants)
-      .where(eq(restaurants.id, cart.restaurantId))
-      .limit(1);
-
-    if (!restaurant) {
-      throw new CoreError("RESTAURANT_CLOSED", "Restaurant is no longer available.", 409);
-    }
-
-    const persistedBefore = readPersistedConstraints(cart);
-    const tightened = tightenCartConstraints(persistedBefore, input);
-    const { effective, constraintsClamped } = resolveEffectiveConstraints(
-      { diet: profile.diet as Diet, allergens: profile.allergens },
-      { cart: persistedBefore, request: input },
-    );
-
-    const allDishIds = Array.from(existingMap.keys());
-    const allDishes = await tx
-      .select({
-        id: dishes.id,
-        restaurantId: dishes.restaurantId,
-        name: dishes.name,
-        vegType: dishes.vegType,
-        jainFriendly: dishes.jainFriendly,
-        allergens: dishes.allergens,
-        price: dishes.price,
-        prepMinutes: dishes.prepMinutes,
-      })
-      .from(dishes)
-      .where(inArray(dishes.id, allDishIds));
-
-    if (allDishes.length !== allDishIds.length) {
-      throw new CoreError("DISH_UNAVAILABLE", "One or more cart dishes are no longer available.", 409);
-    }
-
-    let subtotal = 0;
-    const prepList: number[] = [];
-    for (const d of allDishes) {
-      if (d.restaurantId !== restaurant.id) {
-        throw new CoreError("DISH_UNAVAILABLE", "A cart dish no longer belongs to this restaurant.", 409);
-      }
-      assertDishAndRestaurantSafe(restaurant, d, effective);
-      subtotal += d.price * (existingMap.get(d.id) ?? 0);
-      prepList.push(d.prepMinutes);
-    }
-
-    const etaInfo = computeEta(
-      { lat: restaurant.lat, lng: restaurant.lng },
-      { lat: profile.addressLat, lng: profile.addressLng },
-      prepList,
-    );
-    assertHardLimits(subtotal + DELIVERY_FEE_INR, etaInfo.eta_minutes, effective);
-
-    await tx
-      .update(cartItems)
-      .set({ quantity: input.quantity })
-      .where(and(eq(cartItems.cartId, cart.id), eq(cartItems.dishId, input.dish_id)));
-
-    const [updatedCart] = await tx
-      .update(carts)
-      .set({
-        version: cart.version + 1,
-        constraintDiet: tightened.next.constraintDiet,
-        constraintAllergens: tightened.next.constraintAllergens,
-        constraintMaxTotalInr: tightened.next.constraintMaxTotalInr,
-        constraintMaxEtaMinutes: tightened.next.constraintMaxEtaMinutes,
-        updatedAt: new Date(),
-      })
-      .where(eq(carts.id, cart.id))
-      .returning();
-
-    return buildCartDTO(
-      tx,
-      profile,
-      updatedCart ?? cart,
-      constraintsClamped || tightened.clamped,
-    );
-  });
-}
-
-export async function removeFromCart(
-  db: Database,
-  userId: string,
-  dishId: string,
-): Promise<CartDTO> {
-  return await db.transaction(async (tx) => {
-    const [profile] = await tx
-      .select({
-        diet: profiles.diet,
-        allergens: profiles.allergens,
-        addressLat: profiles.addressLat,
-        addressLng: profiles.addressLng,
-      })
-      .from(profiles)
-      .where(eq(profiles.userId, userId))
       .limit(1);
 
     if (!profile) {
@@ -737,7 +810,8 @@ export async function removeFromCart(
     const [updatedCart] = await tx
       .update(carts)
       .set({
-        ...(isNowEmpty ? clearedConstraintColumns() : {}),
+        // Removing the last item resets ONLY restaurant_id; persisted constraints stay.
+        ...(isNowEmpty ? { restaurantId: null } : {}),
         version: cart.version + 1,
         updatedAt: new Date(),
       })
@@ -750,6 +824,7 @@ export async function removeFromCart(
 
 export async function clearCart(db: Database, userId: string): Promise<CartDTO> {
   return await db.transaction(async (tx) => {
+    // Lock order: profile (FOR SHARE) -> cart (FOR UPDATE)
     const [profile] = await tx
       .select({
         diet: profiles.diet,
@@ -759,6 +834,7 @@ export async function clearCart(db: Database, userId: string): Promise<CartDTO> 
       })
       .from(profiles)
       .where(eq(profiles.userId, userId))
+      .for("share")
       .limit(1);
 
     if (!profile) {
