@@ -16,7 +16,12 @@
     "test:integration": "vitest run tests/integration"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.148",
+    "@ai-sdk/groq": "^4.0.101",
+    "@ai-sdk/mcp": "^2.0.121",
+    "@ai-sdk/react": "^4.0.214",
     "@modelcontextprotocol/server": "^2.6.0",
+    "ai": "^7.1.18",
     "dotenv": "^16.4.7",
     "drizzle-orm": "^0.41.0",
     "mcp-handler": "^2.6.0",

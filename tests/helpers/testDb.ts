@@ -6,7 +6,7 @@ function parseDbTarget(rawUrl: string): { host: string; port: string; dbName: st
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(`Refusing to run tests: invalid Postgres URL "${rawUrl}".`);
+    throw new Error("Refusing to run tests: invalid Postgres URL (value redacted).");
   }
   const dbName = parsed.pathname.replace(/^\/+/, "");
   const port = parsed.port || "5432";

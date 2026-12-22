@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import type { Database } from "@/db";
-import { profiles, tokens, users } from "@/db/schema";
+import { agentSessions, profiles, tokens, users } from "@/db/schema";
 import { getUntrackedAllergens, normalizeAllergens } from "./allergens";
 import { generateOpaqueToken, hashPassword, hashToken, verifyPassword } from "./auth";
 import {
@@ -281,6 +281,12 @@ export async function updateProfileByUserId(
     if (!updated) {
       throw new CoreError("NOT_FOUND", "Profile not found.", 404);
     }
+
+    // Any profile change cancels pending confirmation (lock order: profiles -> agent_sessions).
+    await tx
+      .update(agentSessions)
+      .set({ pendingConfirmation: null, updatedAt: new Date() })
+      .where(eq(agentSessions.userId, userId));
 
     return toProfileDTO(user, updated);
   });

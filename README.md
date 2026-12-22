@@ -5,7 +5,7 @@ TypeScript + Next.js + Postgres (Drizzle / `pg`) + MCP server (`mcp-handler` v2 
 - **Live URL:** https://twiggygenie-eight.vercel.app
 - **Live MCP endpoint:** `https://twiggygenie-eight.vercel.app/mcp` (Streamable HTTP, Bearer auth required)
 
-> Phases 1–3 are API and MCP only (no UI yet).
+> Phase 4 adds the Genie web UI (`/`, `/login`, `/signup`, `/profile`) and headless agent (`src/agent/`).
 
 ## Local Setup
 

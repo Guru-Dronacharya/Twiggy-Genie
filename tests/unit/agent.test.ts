@@ -1,0 +1,257 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { ToolSet } from "ai";
+import { afterEach, describe, expect, it } from "vitest";
+import { getRequiredMcpUrl } from "@/agent/config";
+import {
+  evaluateConfirmationTrigger,
+  isWholeMessageYes,
+  type PendingConfirmationState,
+} from "@/agent/confirmationGate";
+import {
+  applyConstraintsToToolArgs,
+  buildRaiseLimitMessage,
+  extractSpokenConstraints,
+  mergeSpokenConstraints,
+} from "@/agent/constraints";
+import { buildGuardedModelTools, compactToolResultForModel } from "@/agent/guardrails";
+
+const basePending: PendingConfirmationState = {
+  confirmation_id: "11111111-1111-4111-8111-111111111111",
+  cart_id: "22222222-2222-4222-8222-222222222222",
+  cart_version: 2,
+  shown_in_turn: 3,
+  restaurant_name: "Chaat Hub 1",
+  total_inr: 2200,
+  eta_minutes: 25,
+  default_budget_inr: 500,
+  requires_high_value_confirm: true,
+  requires_budget_confirm: true,
+  expires_at: new Date(Date.now() + 600_000).toISOString(),
+  items: [{ dish_id: "D0001", name: "Dosa", quantity: 11, unit_price_inr: 200, line_total_inr: 2200 }],
+  delivery_address_text: "Default Bengaluru Centre",
+  warnings: [],
+};
+
+describe("strict whole-message confirmation allow-list", () => {
+  it("accepts only exact allow-listed affirmative messages", () => {
+    for (const msg of ["yes", "Yes!", " yes please. ", "OK", "okay", "confirm", "Go ahead", "place the order", "proceed", "yep", "sure"]) {
+      expect(isWholeMessageYes(msg)).toBe(true);
+    }
+  });
+
+  it("rejects qualified, modified, or non-allow-listed replies", () => {
+    for (const msg of [
+      "yes, but make it two",
+      "yes swap the paneer",
+      "yes add another dosa",
+      "yes?",
+      "maybe yes",
+      "no",
+      "wait",
+      "cancel",
+      "make it two",
+      "",
+    ]) {
+      expect(isWholeMessageYes(msg)).toBe(false);
+    }
+  });
+
+  it("allows code place_order only on the turn immediately after preview and sets ack flags", () => {
+    // Immediate next turn (3 -> 4) with "yes" -> approved + both flags set by code
+    expect(
+      evaluateConfirmationTrigger({
+        pending: basePending,
+        currentTurn: 4,
+        userText: "yes",
+      }),
+    ).toEqual({
+      approved: true,
+      confirmation_id: basePending.confirmation_id,
+      confirm_high_value: true,
+      confirm_over_budget: true,
+    });
+
+    // Same turn (3 -> 3) -> blocked
+    expect(
+      evaluateConfirmationTrigger({
+        pending: basePending,
+        currentTurn: 3,
+        userText: "yes",
+      }),
+    ).toEqual({ approved: false, reason: "NOT_IMMEDIATE_NEXT_TURN" });
+
+    // Skipped turn (3 -> 5) -> blocked
+    expect(
+      evaluateConfirmationTrigger({
+        pending: basePending,
+        currentTurn: 5,
+        userText: "yes",
+      }),
+    ).toEqual({ approved: false, reason: "NOT_IMMEDIATE_NEXT_TURN" });
+
+    // "Yes, but make it two" on immediate next turn -> blocked
+    expect(
+      evaluateConfirmationTrigger({
+        pending: basePending,
+        currentTurn: 4,
+        userText: "Yes, but make it two",
+      }),
+    ).toEqual({ approved: false, reason: "NOT_CLEAR_YES" });
+
+    // Confirm button with matching id -> approved
+    expect(
+      evaluateConfirmationTrigger({
+        pending: basePending,
+        currentTurn: 4,
+        userText: "Confirm order",
+        confirmAction: { confirmation_id: basePending.confirmation_id },
+      }),
+    ).toEqual({
+      approved: true,
+      confirmation_id: basePending.confirmation_id,
+      confirm_high_value: true,
+      confirm_over_budget: true,
+    });
+
+    // Confirm button with mismatched id -> blocked
+    expect(
+      evaluateConfirmationTrigger({
+        pending: basePending,
+        currentTurn: 4,
+        userText: "Confirm order",
+        confirmAction: { confirmation_id: "99999999-9999-4999-8999-999999999999" },
+      }),
+    ).toEqual({ approved: false, reason: "CONFIRMATION_ID_MISMATCH" });
+
+    // Expired confirmation -> blocked
+    expect(
+      evaluateConfirmationTrigger({
+        pending: { ...basePending, expires_at: new Date(Date.now() - 1000).toISOString() },
+        currentTurn: 4,
+        userText: "yes",
+      }),
+    ).toEqual({ approved: false, reason: "CONFIRMATION_EXPIRED" });
+  });
+});
+
+describe("spoken constraint extraction, tightening, and raise-limit guard", () => {
+  it("extracts diet, allergens, max_total, and max_eta from natural text", () => {
+    const res = extractSpokenConstraints(
+      "order something spicy under 300 that arrives in 30 minutes, no peanuts, I'm vegetarian",
+    );
+    expect(res.raisedLimits).toEqual([]);
+    expect(res.extracted).toEqual({
+      diet: "veg",
+      allergens: ["peanut"],
+      max_total: 300,
+      max_eta: 30,
+    });
+  });
+
+  it("flags attempts to raise max_total or max_eta and keeps stricter values", () => {
+    const res = extractSpokenConstraints("actually make budget 600 and within 50 minutes", {
+      max_total: 300,
+      max_eta: 30,
+    });
+    expect(res.raisedLimits).toEqual([
+      { kind: "max_total", current_value: 300, requested_value: 600 },
+      { kind: "max_eta", current_value: 30, requested_value: 50 },
+    ]);
+    const msg = buildRaiseLimitMessage(res.raisedLimits);
+    expect(msg).toMatch(/clearing your cart/i);
+    expect(res.extracted.max_total).toBeUndefined();
+    expect(res.extracted.max_eta).toBeUndefined();
+  });
+
+  it("merges spoken constraints with any stricter ones the model passes", () => {
+    const merged = mergeSpokenConstraints(
+      { diet: "veg", allergens: ["peanut"], max_total: 400, max_eta: 40 },
+      { diet: "jain", allergens: ["dairy"], max_total: 300, max_eta: 30 },
+    );
+    expect(merged).toEqual({
+      diet: "jain",
+      allergens: ["dairy", "peanut"],
+      max_total: 300,
+      max_eta: 30,
+    });
+
+    const applied = applyConstraintsToToolArgs(
+      { dish_id: "D0001", quantity: 1, diet: "nonveg", max_total: 900, allergens: ["soy"] },
+      { diet: "veg", allergens: ["peanut"], max_total: 300, max_eta: 30 },
+    );
+    expect(applied.mergedArgs).toEqual({
+      dish_id: "D0001",
+      quantity: 1,
+      diet: "veg",
+      allergens: ["peanut", "soy"],
+      max_total: 300,
+      max_eta: 30,
+    });
+  });
+});
+
+describe("MCP_URL config, compaction, place_order stripping, and architecture boundary", () => {
+  const origMcpUrl = process.env.MCP_URL;
+  afterEach(() => {
+    if (origMcpUrl === undefined) delete process.env.MCP_URL;
+    else process.env.MCP_URL = origMcpUrl;
+  });
+
+  it("requires MCP_URL to be an explicit http(s) env var", () => {
+    delete process.env.MCP_URL;
+    expect(() => getRequiredMcpUrl()).toThrow(/MCP_URL/);
+    process.env.MCP_URL = "ftp://bad.example/mcp";
+    expect(() => getRequiredMcpUrl()).toThrow(/protocol/i);
+    process.env.MCP_URL = "http://127.0.0.1:3000/mcp";
+    expect(getRequiredMcpUrl()).toBe("http://127.0.0.1:3000/mcp");
+  });
+
+  it("strips place_order so the model never sees it", () => {
+    const fakeTools = {
+      place_order: { description: "place", execute: async () => ({}) },
+      search_restaurants: { description: "search", execute: async () => ({}) },
+      view_cart: { description: "cart", execute: async () => ({}) },
+    } as unknown as ToolSet;
+
+    const { tools } = buildGuardedModelTools(fakeTools, 1, {}, null);
+    expect(Object.keys(tools).sort()).toEqual(["search_restaurants", "view_cart"]);
+    expect("place_order" in tools).toBe(false);
+  });
+
+  it("compacts verbose get_menu results to at most 12 dishes", () => {
+    const manyDishes = Array.from({ length: 25 }, (_, i) => ({
+      id: `D${String(i + 1).padStart(4, "0")}`,
+      name: `Dish ${i + 1}`,
+      price: 100 + i,
+      veg_type: "veg",
+      jain_friendly: false,
+      spice_level: 1,
+      allergens: [],
+      eta_minutes: 20,
+      rating: 4.5,
+    }));
+    const compacted = compactToolResultForModel("get_menu", {
+      isError: false,
+      data: {
+        restaurant: { id: "R001", name: "Test", cuisine: "South Indian", is_open: true, travel_minutes: 5 },
+        dishes: manyDishes,
+      },
+      rawText: "",
+    }) as { dish_count: number; dishes: unknown[] };
+
+    expect(compacted.dish_count).toBe(25);
+    expect(compacted.dishes).toHaveLength(12);
+  });
+
+  it("keeps src/agent/ free of direct core/catalog, core/cart, or core/orders imports", () => {
+    const agentDir = path.resolve(process.cwd(), "src/agent");
+    const files = readdirSync(agentDir).filter((f) => f.endsWith(".ts"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const content = readFileSync(path.join(agentDir, file), "utf8");
+      expect(content).not.toMatch(/from\s+["']@\/core\/(catalog|cart|orders)["']/);
+      expect(content).not.toMatch(/from\s+["']\.\.\/core\/(catalog|cart|orders)["']/);
+    }
+  });
+});

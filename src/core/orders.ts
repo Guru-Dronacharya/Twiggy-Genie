@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Database } from "@/db";
 import {
+  agentSessions,
   cartItems,
   carts,
   confirmations,
@@ -751,6 +752,12 @@ export async function placeOrder(
         updatedAt: now,
       })
       .where(eq(carts.id, cart.id));
+
+    // Order completion cancels pending confirmation and resets spoken constraints.
+    await tx
+      .update(agentSessions)
+      .set({ pendingConfirmation: null, spokenConstraints: {}, updatedAt: now })
+      .where(eq(agentSessions.userId, userId));
 
     return {
       id: order.id,

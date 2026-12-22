@@ -304,6 +304,27 @@ export const orderItems = pgTable(
   ],
 );
 
+export const agentSessions = pgTable(
+  "agent_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    turnIndex: integer("turn_index").notNull().default(0),
+    spokenConstraints: jsonb("spoken_constraints")
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    pendingConfirmation: jsonb("pending_confirmation"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("agent_sessions_turn_index_nonnegative", sql`${t.turnIndex} >= 0`),
+    index("agent_sessions_user_updated_idx").on(t.userId, t.updatedAt),
+  ],
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type ProfileRow = typeof profiles.$inferSelect;
 export type TokenRow = typeof tokens.$inferSelect;
@@ -314,3 +335,4 @@ export type CartItemRow = typeof cartItems.$inferSelect;
 export type ConfirmationRow = typeof confirmations.$inferSelect;
 export type OrderRow = typeof orders.$inferSelect;
 export type OrderItemRow = typeof orderItems.$inferSelect;
+export type AgentSessionRow = typeof agentSessions.$inferSelect;

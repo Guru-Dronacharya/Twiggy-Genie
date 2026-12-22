@@ -66,12 +66,13 @@ afterAll(async () => {
 });
 
 describe("schema & seed integration", () => {
-  it("migration creates all 10 expected tables", async () => {
+  it("migration creates all 11 expected tables", async () => {
     const res = await handle!.db.execute<{ table_name: string }>(
       sql`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`,
     );
     const names = res.rows.map((r) => r.table_name).sort();
     expect(names).toEqual([
+      "agent_sessions",
       "cart_items",
       "carts",
       "confirmations",

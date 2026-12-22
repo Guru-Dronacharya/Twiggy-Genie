@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "@/db";
-import { cartItems, carts, dishes, profiles, restaurants } from "@/db/schema";
+import { agentSessions, cartItems, carts, dishes, profiles, restaurants } from "@/db/schema";
 import { checkDishAllergens } from "./allergens";
 import {
   DELIVERY_FEE_INR,
@@ -585,6 +585,11 @@ export async function addToCart(
           .where(eq(carts.id, cart.id))
           .returning();
 
+        await tx
+          .update(agentSessions)
+          .set({ pendingConfirmation: null, updatedAt: new Date() })
+          .where(eq(agentSessions.userId, userId));
+
         return {
           cart: await buildCartDTO(
             tx,
@@ -738,6 +743,11 @@ export async function updateCartItem(
           .where(eq(carts.id, cart.id))
           .returning();
 
+        await tx
+          .update(agentSessions)
+          .set({ pendingConfirmation: null, updatedAt: new Date() })
+          .where(eq(agentSessions.userId, userId));
+
         return {
           cart: await buildCartDTO(
             tx,
@@ -826,6 +836,11 @@ export async function removeFromCart(
       .where(eq(carts.id, cart.id))
       .returning();
 
+    await tx
+      .update(agentSessions)
+      .set({ pendingConfirmation: null, updatedAt: new Date() })
+      .where(eq(agentSessions.userId, userId));
+
     return buildCartDTO(tx, profile, updatedCart ?? cart, tightened.clamped);
   });
 }
@@ -880,6 +895,12 @@ export async function clearCart(db: Database, userId: string): Promise<CartDTO> 
       })
       .where(eq(carts.id, cart.id))
       .returning();
+
+    // Clearing the cart cancels pending confirmation and resets spoken constraints.
+    await tx
+      .update(agentSessions)
+      .set({ pendingConfirmation: null, spokenConstraints: {}, updatedAt: new Date() })
+      .where(eq(agentSessions.userId, userId));
 
     return buildCartDTO(tx, profile, updatedCart ?? cart, false);
   });

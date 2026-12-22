@@ -57,10 +57,14 @@ export async function parseJsonBody(request: Request): Promise<unknown> {
   }
 }
 
-export async function resolveAuth(request: Request, db: Database = getDb()): Promise<AuthContext> {
+export function extractRawAuthToken(request: Request): string | null {
   const bearer = extractBearerToken(request.headers.get("authorization"));
   const cookieToken = readCookieValue(request.headers.get("cookie"), SESSION_COOKIE_NAME);
-  const rawToken = bearer ?? cookieToken;
+  return bearer ?? cookieToken;
+}
+
+export async function resolveAuth(request: Request, db: Database = getDb()): Promise<AuthContext> {
+  const rawToken = extractRawAuthToken(request);
 
   if (!rawToken) {
     throw new CoreError("UNAUTHORIZED", "Authentication required.", 401);
