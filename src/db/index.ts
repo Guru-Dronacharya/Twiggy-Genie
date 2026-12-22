@@ -8,7 +8,12 @@ let cachedPool: Pool | null = null;
 let cachedDb: Database | null = null;
 
 export function createDb(connectionString: string): { pool: Pool; db: Database } {
-  const pool = new Pool({ connectionString });
+  const pool = new Pool({
+    connectionString,
+    max: 5,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
+  });
   const db = drizzle(pool, { schema });
   return { pool, db };
 }

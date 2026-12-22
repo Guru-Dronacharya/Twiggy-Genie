@@ -9,7 +9,7 @@ const citySchema = z
     const normalized = normalizeCity(val);
     if (!normalized) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: `Unsupported city "${val}". Expected one of: Bengaluru (or Bangalore), Chennai, Delhi, Hyderabad, Mumbai, Pune.`,
       });
       return z.NEVER;
@@ -22,7 +22,7 @@ const lngSchema = z.number().finite().min(-180).max(180);
 
 export const signupSchema = z
   .object({
-    email: z.string().trim().toLowerCase().email("Valid email is required"),
+    email: z.string().trim().toLowerCase().pipe(z.email("Valid email is required")),
     password: z.string().min(8, "Password must be at least 8 characters").max(200),
     display_name: z.string().trim().min(1).max(120).optional(),
     city: citySchema,
@@ -42,7 +42,7 @@ export const signupSchema = z
   );
 
 export const loginSchema = z.object({
-  email: z.string().trim().toLowerCase().email("Valid email is required"),
+  email: z.string().trim().toLowerCase().pipe(z.email("Valid email is required")),
   password: z.string().min(1, "Password is required").max(200),
 });
 
@@ -79,10 +79,9 @@ export const evalTokenSchema = z.object({
   budget: z.number().int().positive().nullable().optional(),
 });
 
-export type SignupInput = z.infer<typeof signupSchema>;
-export type LoginInput = z.infer<typeof loginSchema>;
-export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
-export type EvalTokenInput = z.infer<typeof evalTokenSchema>;
+export const createMcpTokenSchema = z.object({
+  label: z.string().trim().min(1).max(120).optional(),
+});
 
 const optionalBoolQuery = z
   .enum(["true", "false"])
@@ -115,6 +114,7 @@ export const searchRestaurantsQuerySchema = z.object({
   max_eta: z.coerce.number().int().positive().optional(),
   only_open: optionalBoolQuery,
   price_band: z.coerce.number().int().min(1).max(4).optional(),
+  sample_dish_limit: z.coerce.number().int().min(1).max(5).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
@@ -153,10 +153,16 @@ export const previewOrderSchema = z.object({
 });
 
 export const placeOrderSchema = z.object({
-  confirmation_id: z.string().uuid("confirmation_id must be a valid UUID"),
+  confirmation_id: z.uuid("confirmation_id must be a valid UUID"),
   confirm_high_value: z.boolean().optional(),
   confirm_over_budget: z.boolean().optional(),
   ...requestConstraintBodyShape,
 });
 
-export const uuidParamSchema = z.string().uuid("Invalid order id");
+export const uuidParamSchema = z.uuid("Invalid id");
+
+export type SignupInput = z.infer<typeof signupSchema>;
+export type LoginInput = z.infer<typeof loginSchema>;
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+export type EvalTokenInput = z.infer<typeof evalTokenSchema>;
+export type CreateMcpTokenInput = z.infer<typeof createMcpTokenSchema>;

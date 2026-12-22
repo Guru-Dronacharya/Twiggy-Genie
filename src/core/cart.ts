@@ -767,6 +767,7 @@ export async function removeFromCart(
   db: Database,
   userId: string,
   dishId: string,
+  constraints: RequestConstraints = {},
 ): Promise<CartDTO> {
   return await db.transaction(async (tx) => {
     // Lock order: profile (FOR SHARE) -> cart (FOR UPDATE)
@@ -791,6 +792,9 @@ export async function removeFromCart(
       throw new CoreError("NOT_FOUND", `Dish "${dishId}" is not in your cart.`, 404);
     }
 
+    const persistedBefore = readPersistedConstraints(cart);
+    const tightened = tightenCartConstraints(persistedBefore, constraints);
+
     const deleted = await tx
       .delete(cartItems)
       .where(and(eq(cartItems.cartId, cart.id), eq(cartItems.dishId, dishId)))
@@ -812,14 +816,33 @@ export async function removeFromCart(
       .set({
         // Removing the last item resets ONLY restaurant_id; persisted constraints stay.
         ...(isNowEmpty ? { restaurantId: null } : {}),
+        constraintDiet: tightened.next.constraintDiet,
+        constraintAllergens: tightened.next.constraintAllergens,
+        constraintMaxTotalInr: tightened.next.constraintMaxTotalInr,
+        constraintMaxEtaMinutes: tightened.next.constraintMaxEtaMinutes,
         version: cart.version + 1,
         updatedAt: new Date(),
       })
       .where(eq(carts.id, cart.id))
       .returning();
 
-    return buildCartDTO(tx, profile, updatedCart ?? cart, false);
+    return buildCartDTO(tx, profile, updatedCart ?? cart, tightened.clamped);
   });
+}
+
+/**
+ * Set a cart item's quantity, removing it when quantity is 0.
+ * Used by MCP update_cart_item (REST PATCH keeps quantity >= 1).
+ */
+export async function setCartItemQuantity(
+  db: Database,
+  userId: string,
+  input: { dish_id: string; quantity: number } & RequestConstraints,
+): Promise<CartDTO> {
+  if (input.quantity === 0) {
+    return removeFromCart(db, userId, input.dish_id, input);
+  }
+  return updateCartItem(db, userId, input);
 }
 
 export async function clearCart(db: Database, userId: string): Promise<CartDTO> {

@@ -13,20 +13,9 @@ import {
   type TokenKind,
 } from "./constants";
 import type { EvalTokenInput, LoginInput, SignupInput, UpdateProfileInput } from "./validation";
+import { CoreError } from "./errors";
 
-export class CoreError extends Error {
-  readonly code: string;
-  readonly status: number;
-  readonly details?: Record<string, unknown>;
-
-  constructor(code: string, message: string, status: number, details?: Record<string, unknown>) {
-    super(message);
-    this.name = "CoreError";
-    this.code = code;
-    this.status = status;
-    this.details = details;
-  }
-}
+export { CoreError };
 
 export interface ProfileDTO {
   user_id: string;

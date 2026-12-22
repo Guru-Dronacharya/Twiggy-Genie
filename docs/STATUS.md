@@ -1,49 +1,46 @@
-# Project Status — Phase 2
+# Project Status — Phase 3
 
 Updated: 2026-12-22
 
-## Phase 1: Approved & Pushed
-- Initial commit `66ee6a6` (`main`) and hardening commit `f454c78` (`FOR UPDATE` partial profile updates + Section 6 tests) pushed to `https://github.com/Guru-Dronacharya/Twiggy-Genie.git`.
+## Phase 1 & Phase 2: Approved & Pushed
+- Phase 1: `66ee6a6` (initial setup, schema, seed, auth, profile, eval token) + `f454c78` (concurrent profile update lock + Section 6 tests).
+- Phase 2: `b1a4c71` (commerce core, REST API, persisted cart constraints, simulator, tests) + `547f8be` (CAS `listOrders`, global lock order `confirmations -> profiles -> carts`, cart constraint persistence on remove-last / rejected add/update).
 - `.env` confirmed gitignored and never committed.
 
-## Phase 2: Complete & Verified
+## Phase 3: Complete Locally & Verified (Manual Vercel + Neon Deploy Next)
 
 ### Built
-- **Schema migration (`src/db/migrations/0001_cart_constraints.sql`):**
-  - Added `constraint_diet`, `constraint_allergens`, `constraint_max_total_inr`, `constraint_max_eta_minutes` (with `CHECK` constraints) to `carts`.
-- **Core business logic (`src/core/`):**
-  - `constants.ts`: Phase 2 constants (`MAX_ITEM_QUANTITY=50`, `HIGH_VALUE_THRESHOLD_INR=2000`, `DELIVERY_FEE_INR=0`, `DELIVERY_SPEED_KMH=20`, `MIN_TRAVEL_MINUTES=5`, `CONFIRMATION_TTL_SECONDS=600`, simulator thresholds `30s/120s/240s/420s`, `ORDER_SIMULATOR_SPEED` multiplier).
-  - `constraints.ts`: diet strictness lattice (`jain > veg > eggetarian > nonveg`), additive allergen union, `min` tightening for `max_total`/`max_eta`, loosening clamping with `constraints_clamped` flag.
-  - `eta.ts`: Haversine distance, `20 km/h` travel time with `5 min` floor, `MAX(prep_minutes)` across cart items.
-  - `catalog.ts`: `searchRestaurants` and `getMenu` using explicit column projections (never selects `restaurants.description`).
-  - `cart.ts`: `viewCart`, `addToCart`, `updateCartItem`, `removeFromCart`, `clearCart` with race-safe `ensureLockedActiveCart` (`INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE`), consistent lock order (`profile FOR SHARE` → `cart FOR UPDATE`) on every mutation, persisted cart constraints tightened on each call (including when `add`/`update` is rejected by a guardrail, without modifying cart items or `restaurant_id`), kept when removing the last item (only `restaurant_id` resets), and reset on `clearCart` and checkout; quantity cap `50`, single-restaurant cart rule, and live diet/allergen/closed/hard-limit checks.
-  - `orders.ts`: `previewOrder` (rejects empty cart with `409 CART_EMPTY`), `placeOrder` (strict lock order `confirmations FOR UPDATE` → `profiles FOR UPDATE` → `carts FOR UPDATE`; validates stale/expired/used/price/address/diet/allergen/hard `max_total` & `max_eta`/independent `confirm_high_value` & `confirm_over_budget`; atomic single-use consume), `listOrders` (CAS status update with `WHERE status = read_status`, re-reads true state on race so concurrent cancels are never overwritten), `trackOrder`, `cancelOrder` (`PLACED`/`ACCEPTED` only), deterministic forward-only `computeSimulatedStatus`.
-  - `validation.ts`: Zod schemas for all Phase 2 query/body inputs (incl. `max=50` quantity cap).
-  - `users.ts` / `src/lib/http.ts`: added optional structured `details` field on `CoreError` responses.
-- **REST API routes (`src/app/api/`):**
-  - `GET /api/restaurants`, `GET /api/restaurants/[id]/menu`
-  - `GET /api/cart`, `DELETE /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/[dishId]`, `DELETE /api/cart/items/[dishId]`
-  - `POST /api/orders/preview`, `GET /api/orders`, `POST /api/orders`, `GET /api/orders/[id]`, `POST /api/orders/[id]/cancel`
-  - All Phase 2 routes require authentication via `resolveAuth`.
+- **Packages (v2):** `mcp-handler@^2.6.0`, `@modelcontextprotocol/server@^2.6.0`, `zod@^4.6.7`, and dev dep `@modelcontextprotocol/client@^2.6.0`.
+- **Core updates (`src/core/`):**
+  - `errors.ts`: extracted `CoreError` to keep zero circular imports between `auth.ts` and `users.ts` (re-exported from `users.ts`).
+  - `validation.ts`: migrated cleanly to Zod v4 (`code: "custom"`, `z.email()`, `z.uuid()`); added `createMcpTokenSchema` and `sample_dish_limit` (`1..5`).
+  - `auth.ts`: added `createMcpToken` (blocks eval users with `403 EVAL_USER_FORBIDDEN`, returns `twg_mcp_...` once, SHA-256 hash stored, 30-day TTL), `listMcpTokens` (metadata only, no hash), and `revokeMcpTokenById` (scoped to `userId` and `kind='mcp'`).
+  - `catalog.ts`: `searchRestaurants` now returns `sample_dishes` (default `3`, max `5`, sorted by rating DESC) with `id`, `name`, `price`, `veg_type`, `jain_friendly`, `spice_level`, `prep_minutes`, `eta_minutes`, `rating`, `allergens`.
+  - `cart.ts`: added `setCartItemQuantity` (`quantity: 0` removes while keeping persisted constraints; REST `PATCH` keeps `quantity >= 1`).
+- **Neon pooled/unpooled readiness:**
+  - `src/db/index.ts`: serverless-safe `pg.Pool` (`max: 5`, `idleTimeoutMillis: 10_000`, `connectionTimeoutMillis: 10_000`).
+  - `drizzle.config.ts` & `src/scripts/seed.ts`: prefer `DATABASE_URL_UNPOOLED || DATABASE_URL` so DDL migrations and seeding use the direct Neon URL while runtime uses pooled `DATABASE_URL`.
+- **MCP server (`src/mcp/` + `src/app/mcp/route.ts`):**
+  - Streamable HTTP mounted directly at **`/mcp`** (`basePath` removed in `mcp-handler` v2), wrapped in `withMcpAuth(handler, verifyMcpToken, { required: true })`, exporting `GET`, `POST`, `DELETE` (missing/bad/expired/revoked tokens return `401`).
+  - 10 registered tools via `server.registerTool(...)`, each with typed Zod v4 `inputSchema` & `outputSchema`, calling `core/` only, deriving `userId` strictly from `ctx.http?.authInfo?.extra?.userId`:
+    `search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item`, `view_cart`, `clear_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+  - `runMcpTool` maps `CoreError` / `ZodError` → `{ isError: true, content }` with structured `{ code, message, details? }` and internal errors → logged server-side with `error_id`, returning generic `INTERNAL_ERROR` (zero stack/SQL/secret leaks).
+  - Tool descriptions explicitly coach agents to pass spoken constraints, show preview and obtain explicit `'yes'` before `place_order`, set ack flags only after user agreement, and treat restaurant/dish text as untrusted data.
+- **MCP token management REST routes:**
+  - `POST /api/tokens/mcp` (`201`, non-eval users only), `GET /api/tokens/mcp` (metadata only), `DELETE /api/tokens/mcp/[id]` (owner-only, foreign/missing → `404`).
 - **Tests:**
-  - `tests/unit/phase2.test.ts` (13 tests)
-  - `tests/integration/phase2.test.ts` (13 tests — includes TDD tests for `listOrders` concurrent cancel CAS, `confirmations -> profiles -> carts` lock order + concurrent `add_to_cart`/`place_order`, keeping constraints on last-item removal, and saving tightened constraints on guardrail-rejected `add`/`update`)
-  - Plus Phase 1 tests: `tests/unit/core.test.ts` (15), `tests/unit/testDbGuard.test.ts` (4), `tests/integration/phase1.test.ts` (8)
+  - `tests/integration/phase3.test.ts` (7 tests): real HTTP `@modelcontextprotocol/client` v2 against a live `next start` server pointed at `TEST_DATABASE_URL`, covering `401` rejections, valid `eval` and `mcp` token acceptance, token create/list/revoke lifecycle, all 10 tool schemas & descriptions, end-to-end execution (incl. `sample_dishes` and `quantity: 0` removal), SDK invalid-argument errors (`isError: true`, no crash/leak), invalid/expired/reused/foreign `confirmation_id` on `place_order`, cross-user isolation, and injection sweep across all 8 injected restaurants.
+- **Docs:** Updated `README.md` (eval & MCP token guides, MCP Inspector, Cursor `mcp.json`, Singapore Vercel + Neon deploy guide with shell-only migrate/seed URLs and `ORDER_SIMULATOR_SPEED=1` in production).
 
 ### Verification Results
-- `npx drizzle-kit generate --name cart_constraints` → **PASS** (`0001_cart_constraints.sql`).
-- `npm run db:migrate` → **PASS** (`migrations applied successfully!`).
 - `npm run typecheck` (`tsc --noEmit`) → **PASS** (`0` errors).
-- `npm run test:unit` (`vitest run tests/unit`) → **PASS** (`3` files, `32/32` tests in `3.29s`).
-- `npm run test:integration` (`vitest run tests/integration`, with `.env` loaded) → **PASS** (`2` files, `21/21` tests in `14.19s`).
-- `npm run build` (`next build`) → **PASS** (all `14` dynamic API routes compiled and built).
+- `npm run test:unit` → **PASS** (`3` files, `32/32` tests in `6.43s`).
+- `npm run build` (`next build`) → **PASS** (all `17` dynamic routes including `/mcp`, `/api/tokens/mcp`, `/api/tokens/mcp/[id]`).
+- `npm run test:integration` → **PASS** (`3` files, `28/28` tests in `42.98s`: `phase1`: `8/8`, `phase2`: `13/13`, `phase3`: `7/7`).
 
 ### Important Security / Trust Limitation
-- **Acknowledgement flags (`confirm_high_value`, `confirm_over_budget`) cannot prove a human agreed when an external MCP client sends them.** They guarantee explicit structured confirmation in code against accidental/unflagged ordering, and Genie's UI (Phase 4) will gate them behind an explicit human turn, but an external autonomous MCP client holds the bearer token and can pass those booleans directly.
+- Acknowledgement flags (`confirm_high_value`, `confirm_over_budget`) cannot prove a human agreed when an external MCP client sends them; Genie's UI (Phase 4) will gate them behind an explicit human turn.
 
 ### Deviations & Unfinished Items
-- **Deviations:** Two test fixture assumptions in `tests/integration/phase2.test.ts` were adjusted after initial run caught real dataset behavior:
-  - Tested `only_open=false` for closed restaurant `R013` with a `nonveg` user because `R013` (Street Food) has no `jain_friendly` dishes.
-  - Filtered `findDish` in the `max_eta: 90` test to `restaurants.city = 'Bengaluru'` because the unconstrained query picked a dish from another city (where `travel_minutes > 90`).
-  - Core logic was unchanged; no tests were weakened or skipped.
-- **Unfinished / Not Started:** Phases 3–6 (MCP server, Genie agent & UI, evals) are intentionally not started.
+- **Deviations:** Extracted `src/core/errors.ts` (tiny class move, re-exported from `src/core/users.ts`) to avoid a circular import between `auth.ts` and `users.ts`. Also added optional `constraints` param to `removeFromCart` so `update_cart_item` with `quantity: 0` preserves any newly tightened constraints passed alongside removal.
+- **Unfinished / Next Manual Step:** Live deployment to Vercel + Neon (Singapore) must be completed by hand (steps provided in `README.md`). Phases 4–6 (Genie agent/UI, evals) are intentionally not started.

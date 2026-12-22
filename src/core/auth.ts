@@ -1,8 +1,9 @@
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import type { Database } from "@/db";
 import { tokens, users } from "@/db/schema";
-import type { TokenKind } from "./constants";
+import { TOKEN_TTL_SECONDS, type TokenKind } from "./constants";
+import { CoreError } from "./errors";
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -143,6 +144,127 @@ export async function revokeTokenById(
     .update(tokens)
     .set({ revokedAt: new Date() })
     .where(and(eq(tokens.id, tokenId), eq(tokens.userId, userId), isNull(tokens.revokedAt)))
+    .returning({ id: tokens.id });
+
+  return updated.length > 0;
+}
+
+export interface McpTokenSummaryDTO {
+  id: string;
+  label: string | null;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface CreatedMcpTokenDTO {
+  id: string;
+  label: string | null;
+  token: string;
+  expires_at: string;
+  created_at: string;
+}
+
+/**
+ * Create a persistent MCP bearer token for a signed-up (non-eval) user.
+ * Raw token is returned once; only its SHA-256 hash is persisted.
+ */
+export async function createMcpToken(
+  db: Database,
+  userId: string,
+  label?: string,
+): Promise<CreatedMcpTokenDTO> {
+  const [user] = await db
+    .select({ id: users.id, isEval: users.isEval })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!user) {
+    throw new CoreError("NOT_FOUND", "User not found.", 404);
+  }
+  if (user.isEval) {
+    throw new CoreError(
+      "EVAL_USER_FORBIDDEN",
+      "Eval users cannot create persistent MCP tokens.",
+      403,
+    );
+  }
+
+  const rawToken = generateOpaqueToken("mcp");
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + TOKEN_TTL_SECONDS.mcp * 1000);
+
+  const [created] = await db
+    .insert(tokens)
+    .values({
+      userId: user.id,
+      tokenHash,
+      kind: "mcp",
+      label: label?.trim() || null,
+      expiresAt,
+    })
+    .returning({
+      id: tokens.id,
+      label: tokens.label,
+      expiresAt: tokens.expiresAt,
+      createdAt: tokens.createdAt,
+    });
+
+  if (!created) {
+    throw new Error("Failed to create MCP token.");
+  }
+
+  return {
+    id: created.id,
+    label: created.label,
+    token: rawToken,
+    expires_at: created.expiresAt.toISOString(),
+    created_at: created.createdAt.toISOString(),
+  };
+}
+
+export async function listMcpTokens(db: Database, userId: string): Promise<McpTokenSummaryDTO[]> {
+  const rows = await db
+    .select({
+      id: tokens.id,
+      label: tokens.label,
+      createdAt: tokens.createdAt,
+      expiresAt: tokens.expiresAt,
+      lastUsedAt: tokens.lastUsedAt,
+      revokedAt: tokens.revokedAt,
+    })
+    .from(tokens)
+    .where(and(eq(tokens.userId, userId), eq(tokens.kind, "mcp")))
+    .orderBy(desc(tokens.createdAt));
+
+  return rows.map((r) => ({
+    id: r.id,
+    label: r.label,
+    created_at: r.createdAt.toISOString(),
+    expires_at: r.expiresAt.toISOString(),
+    last_used_at: r.lastUsedAt ? r.lastUsedAt.toISOString() : null,
+    revoked_at: r.revokedAt ? r.revokedAt.toISOString() : null,
+  }));
+}
+
+export async function revokeMcpTokenById(
+  db: Database,
+  userId: string,
+  tokenId: string,
+): Promise<boolean> {
+  const updated = await db
+    .update(tokens)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(tokens.id, tokenId),
+        eq(tokens.userId, userId),
+        eq(tokens.kind, "mcp"),
+        isNull(tokens.revokedAt),
+      ),
+    )
     .returning({ id: tokens.id });
 
   return updated.length > 0;

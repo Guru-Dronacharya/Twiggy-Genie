@@ -121,9 +121,10 @@ export async function seedCatalog(
 }
 
 async function main(): Promise<void> {
-  const databaseUrl = process.env.DATABASE_URL;
+  // Prefer direct/unpooled connection for seeding on Neon; fall back to DATABASE_URL locally.
+  const databaseUrl = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
   if (!databaseUrl) {
-    throw new Error("DATABASE_URL must be set to run the seed script.");
+    throw new Error("DATABASE_URL_UNPOOLED or DATABASE_URL must be set to run the seed script.");
   }
 
   const { pool, db } = createDb(databaseUrl);

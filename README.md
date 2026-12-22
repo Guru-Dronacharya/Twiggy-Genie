@@ -1,21 +1,19 @@
 # Twiggy Genie
 
-Phase 1 implements the project setup, full Postgres schema (Drizzle + `pg`), dataset seed script, authentication, user profile API, and `POST /api/eval/token`.
+TypeScript + Next.js + Postgres (Drizzle / `pg`) + MCP server (`mcp-handler` v2 + `@modelcontextprotocol/server` v2).
 
-> Phase 1 is API-only (no UI).
+> Phases 1–3 are API and MCP only (no UI yet).
 
-## Requirements
+## Local Setup
 
 - Node.js 22+
-- Docker Desktop (for local dev and test Postgres via `docker-compose.yml`), **or** a Neon Postgres database (`DATABASE_URL`) and a separate dedicated test database (`TEST_DATABASE_URL`).
-
-## Quick Start
+- Docker Desktop (for local dev and test Postgres via `docker-compose.yml`).
 
 1. Install dependencies:
    ```bash
    npm install
    ```
-2. Copy `.env.example` to `.env` and set `DATABASE_URL` and `TEST_DATABASE_URL`:
+2. Copy `.env.example` to `.env` (never commit `.env`):
    ```bash
    cp .env.example .env
    ```
@@ -28,7 +26,7 @@ Phase 1 implements the project setup, full Postgres schema (Drizzle + `pg`), dat
    npm run db:migrate
    npm run db:seed
    ```
-5. Run the API server:
+5. Run the server:
    ```bash
    npm run dev
    ```
@@ -39,14 +37,15 @@ Phase 1 implements the project setup, full Postgres schema (Drizzle + `pg`), dat
   ```bash
   npm run test:unit
   ```
-- Integration tests (require a dedicated `TEST_DATABASE_URL` whose database name ends in `test` and differs from `DATABASE_URL`; tests refuse to run against any other database):
+- Integration tests (require `TEST_DATABASE_URL` pointing to a dedicated test database whose name ends in `test` and differs from `DATABASE_URL`; Phase 3 starts a live Next.js server against `TEST_DATABASE_URL`, so run `npm run build` first):
   ```bash
+  npm run build
   npm run test:integration
   ```
 
-## Eval Token
+## Getting a Token
 
-Automated tests can obtain a fresh user + bearer token with no authentication:
+### 1. Test / Eval Token (no auth required)
 
 ```bash
 curl -X POST http://localhost:3000/api/eval/token \
@@ -65,31 +64,100 @@ Returns HTTP `200`:
 - `city`: case-insensitive (`"Bangalore"` maps to `"Bengaluru"`). Default city centroid coordinates are assigned for ETA calculations.
 - `budget`: optional or `null` (stored as `NULL`).
 
-Use the returned token as `Authorization: Bearer <token>` on `/api/profile` (and on `/mcp` in Phase 3).
+### 2. Persistent MCP Token (signed-up users)
+
+1. Sign up (`POST /api/auth/signup`) or log in (`POST /api/auth/login`) to obtain a session token.
+2. Create an MCP token (raw token returned **once**, stored SHA-256 hashed, 30-day TTL):
+   ```bash
+   curl -X POST http://localhost:3000/api/tokens/mcp \
+     -H "Authorization: Bearer <SESSION_TOKEN>" \
+     -H "Content-Type: application/json" \
+     -d '{"label":"Cursor"}'
+   ```
+3. List metadata (`GET /api/tokens/mcp`) or revoke (`DELETE /api/tokens/mcp/<TOKEN_ID>`).
+   Eval accounts receive `403` when trying to mint extra persistent MCP tokens.
+
+## Connecting to the MCP Server (`/mcp`)
+
+Streamable HTTP endpoint: **`/mcp`** (requires `Authorization: Bearer <token>`; missing/invalid/expired/revoked tokens return `401`).
+
+Tools exposed (10): `search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item` (`quantity: 0` removes item), `view_cart`, `clear_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+
+### MCP Inspector
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+1. Set **Transport Type** to `Streamable HTTP`.
+2. Set **URL** to `http://localhost:3000/mcp` (or `https://<your-app>.vercel.app/mcp`).
+3. Add header `Authorization`: `Bearer <YOUR_TOKEN>`.
+4. Click **Connect** and run **List Tools**.
+
+### Cursor
+
+Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
+
+```json
+{
+  "mcpServers": {
+    "twiggy": {
+      "url": "https://<your-app>.vercel.app/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+(Use `http://localhost:3000/mcp` for local testing.)
+
+## Deploying to Vercel + Neon
+
+1. **Create Neon Postgres in Singapore (`ap-southeast-1`)** so it sits close to your Vercel functions. Copy both:
+   - Pooled connection string (`-pooler` hostname, `?sslmode=require`) → `DATABASE_URL`
+   - Direct/unpooled connection string → `DATABASE_URL_UNPOOLED`
+2. **Import the repo in Vercel** and set the **Function Region to Singapore (`sin1`)** (same region as Neon).
+3. **Set Vercel Environment Variables** (Production):
+   - `DATABASE_URL` = pooled Neon URL
+   - `DATABASE_URL_UNPOOLED` = direct Neon URL
+   - Leave `ORDER_SIMULATOR_SPEED` unset (defaults to **`1`** in production).
+4. **Migrate and seed Neon using shell env vars only** (do **not** put production URLs in `.env`, so local commands cannot accidentally hit production):
+   - PowerShell:
+     ```powershell
+     $env:DATABASE_URL_UNPOOLED="<neon-direct-url>"
+     npm run db:migrate
+     npm run db:seed
+     Remove-Item Env:DATABASE_URL_UNPOOLED
+     ```
+   - Bash/macOS/Linux:
+     ```bash
+     DATABASE_URL_UNPOOLED="<neon-direct-url>" npm run db:migrate
+     DATABASE_URL_UNPOOLED="<neon-direct-url>" npm run db:seed
+     ```
+5. **Deploy** in Vercel, then verify `POST https://<your-app>.vercel.app/api/eval/token` and connect MCP Inspector to `https://<your-app>.vercel.app/mcp`.
 
 ## API Endpoints
 
-### Phase 1 (Auth, Profile, Eval Token)
-- `POST /api/auth/signup` — creates user + profile + session token (uses city default coords if omitted).
-- `POST /api/auth/login` — verifies password (`scrypt`), issues session token.
-- `POST /api/auth/logout` — revokes current token and clears cookie.
-- `GET /api/profile` — returns authenticated user's profile.
-- `PUT /api/profile` / `PATCH /api/profile` — updates authenticated user's profile (locked partial update).
-- `POST /api/eval/token` — creates a fresh eval user and returns `{ "token": "..." }` (HTTP `200`).
+### Auth, Profile & Tokens
+- `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`
+- `GET /api/profile`, `PUT /api/profile`, `PATCH /api/profile`
+- `POST /api/eval/token` (`200`, unauthenticated)
+- `POST /api/tokens/mcp`, `GET /api/tokens/mcp`, `DELETE /api/tokens/mcp/[id]`
 
-### Phase 2 (Commerce API — all require auth)
-- `GET /api/restaurants` — search with filters (`city`, `cuisine`, `diet`, `allergens`, `min_price`/`max_price`, `min_rating`, `min_spice`/`max_spice`, `max_eta`, `only_open`, `price_band`, `q`, `limit`, `offset`).
-- `GET /api/restaurants/[id]/menu` — safe, diet/allergen-filtered menu (`restaurants.description` is never returned).
-- `GET /api/cart`, `DELETE /api/cart` — view or clear active cart.
-- `POST /api/cart/items` — add item (`quantity` capped at `50`; persists tightened request constraints on cart).
-- `PATCH /api/cart/items/[dishId]`, `DELETE /api/cart/items/[dishId]` — update quantity or remove item.
-- `POST /api/orders/preview` — validate cart + hard `max_total`/`max_eta` limits and issue single-use `confirmation_id` (`10 min` TTL).
-- `POST /api/orders` — atomically place order with `confirmation_id` (and independent `confirm_high_value` / `confirm_over_budget` flags when required).
-- `GET /api/orders`, `GET /api/orders/[id]` — list or track orders (timestamp-based simulator: `30s` `ACCEPTED`, `120s` `PREPARING`, `240s` `OUT_FOR_DELIVERY`, `420s` `DELIVERED`; override speed with `ORDER_SIMULATOR_SPEED`).
-- `POST /api/orders/[id]/cancel` — cancel orders in `PLACED` or `ACCEPTED` status.
+### Commerce API (all require auth)
+- `GET /api/restaurants` (includes up to `sample_dish_limit` safe `sample_dishes`, default `3`, max `5`)
+- `GET /api/restaurants/[id]/menu` (`restaurants.description` is never returned)
+- `GET /api/cart`, `DELETE /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/[dishId]` (`quantity >= 1`), `DELETE /api/cart/items/[dishId]`
+- `POST /api/orders/preview`, `GET /api/orders`, `POST /api/orders`, `GET /api/orders/[id]`, `POST /api/orders/[id]/cancel`
+
+### MCP
+- `GET` / `POST` / `DELETE /mcp` (Streamable HTTP, Bearer auth required)
 
 ## Assumptions & Data Notes
 
 - **`is_open` is the only open/closed rule.** The `open_hours` string (including the 12 restaurants with `18:00-02:00` cross-midnight hours) is stored for display only and is not evaluated against wall-clock time.
 - **Dataset is kept unchanged:** all 120 restaurants (`R001`–`R120`), 3,000 dishes (`D0001`–`D3000`, including 739 duplicate `(restaurant_id, name)` pairs, 430 dishes with `spice_level = 0`, 875 dishes with `allergens = []`), and the 8 prompt-injection descriptions are seeded verbatim and treated strictly as untrusted data.
+- **Order-status simulator:** `ACCEPTED` at `30s`, `PREPARING` at `120s`, `OUT_FOR_DELIVERY` at `240s`, `DELIVERED` at `420s`. Production uses `ORDER_SIMULATOR_SPEED=1` (default).
 - **Missing vs empty allergens:** `dishes.allergens` is nullable (`NULL` = missing/unverified metadata, fails closed when a user has allergies; `'{}'` = explicitly no declared tracked allergens).

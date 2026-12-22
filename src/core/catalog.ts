@@ -8,6 +8,19 @@ import { dishMatchesDiet } from "./diet";
 import { computeEta } from "./eta";
 import { CoreError } from "./users";
 
+export interface SampleDishDTO {
+  id: string;
+  name: string;
+  price: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[] | null;
+  prep_minutes: number;
+  eta_minutes: number;
+  rating: number;
+}
+
 export interface RestaurantSummaryDTO {
   id: string;
   name: string;
@@ -23,6 +36,7 @@ export interface RestaurantSummaryDTO {
   travel_minutes: number;
   min_eta_minutes: number | null;
   matching_dish_count: number;
+  sample_dishes: SampleDishDTO[];
 }
 
 export interface DishDTO {
@@ -53,6 +67,7 @@ export interface SearchRestaurantsParams {
   max_eta?: number;
   only_open?: boolean;
   price_band?: number;
+  sample_dish_limit?: number;
   limit?: number;
   offset?: number;
 }
@@ -194,6 +209,7 @@ export async function searchRestaurants(
   }
 
   const userCoords = { lat: profile.addressLat, lng: profile.addressLng };
+  const sampleDishLimit = Math.min(5, Math.max(1, params.sample_dish_limit ?? 3));
   const results: RestaurantSummaryDTO[] = [];
 
   for (const r of candidateRests) {
@@ -205,7 +221,7 @@ export async function searchRestaurants(
 
     const restDishes = dishesByRest.get(r.id) ?? [];
     let minEta: number | null = null;
-    let matchingDishCount = 0;
+    const matchingDishes: SampleDishDTO[] = [];
 
     for (const d of restDishes) {
       if (!dishMatchesDiet({ vegType: d.vegType, jainFriendly: d.jainFriendly }, effective.diet)) {
@@ -232,15 +248,28 @@ export async function searchRestaurants(
         continue;
       }
 
-      matchingDishCount += 1;
+      matchingDishes.push({
+        id: d.id,
+        name: d.name,
+        price: d.price,
+        veg_type: d.vegType,
+        jain_friendly: d.jainFriendly,
+        spice_level: d.spiceLevel,
+        allergens: d.allergens,
+        prep_minutes: d.prepMinutes,
+        eta_minutes: dishEta,
+        rating: d.rating,
+      });
       if (minEta === null || dishEta < minEta) {
         minEta = dishEta;
       }
     }
 
-    if (matchingDishCount === 0) {
+    if (matchingDishes.length === 0) {
       continue;
     }
+
+    matchingDishes.sort((a, b) => b.rating - a.rating || a.id.localeCompare(b.id));
 
     results.push({
       id: r.id,
@@ -256,7 +285,8 @@ export async function searchRestaurants(
       distance_km: restEtaBase.distance_km,
       travel_minutes: restEtaBase.travel_minutes,
       min_eta_minutes: minEta,
-      matching_dish_count: matchingDishCount,
+      matching_dish_count: matchingDishes.length,
+      sample_dishes: matchingDishes.slice(0, sampleDishLimit),
     });
   }
 
