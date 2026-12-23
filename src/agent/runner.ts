@@ -169,6 +169,13 @@ export async function* filterStreamingConfirmationIds(
   }
 }
 
+const CONFIRM_PROMPT_PRESENT_RE =
+  /(?:reply\s+\*{0,2}["'`]?yes["'`]?\*{0,2}|press\s+\*{0,2}confirm\*{0,2})/i;
+
+export function hasConfirmPrompt(text: string): boolean {
+  return CONFIRM_PROMPT_PRESENT_RE.test(text);
+}
+
 export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTurnResult> {
   const startedAt = Date.now();
   const currentTurn = params.session.turn_index + 1;
@@ -452,11 +459,26 @@ export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTur
           "Genie hit the free LLM tier rate limit. Please wait a few seconds and try again.";
         bufferedText += msg;
         yield msg;
+      } else if (!rateLimited && bufferedText.trim().length === 0) {
+        let hitStepLimit = false;
+        try {
+          const steps = await streamResult.steps;
+          hitStepLimit = steps.length >= maxSteps;
+        } catch {
+          hitStepLimit = state.toolTrace.length >= maxSteps;
+        }
+        const fallbackMsg =
+          state.previewShownThisTurn !== null
+            ? "Your order preview is ready."
+            : hitStepLimit
+              ? "I couldn't finish searching within the step limit. Please try narrowing your request (for example, by cuisine, dish name, or budget)."
+              : "I couldn't generate a complete response just now. Please try rephrasing or narrowing your request.";
+        bufferedText += fallbackMsg;
+        yield fallbackMsg;
       }
       // After a preview, append the standard confirm prompt from code (not regex-rewriting other wording).
       if (state.previewShownThisTurn !== null && !rateLimited) {
-        const lower = bufferedText.toLowerCase();
-        if (!lower.includes("press confirm") && !lower.includes('reply "yes"')) {
+        if (!hasConfirmPrompt(bufferedText)) {
           const suffix =
             bufferedText.trim().length > 0
               ? `\n\n${PREVIEW_CONFIRM_PROMPT}`

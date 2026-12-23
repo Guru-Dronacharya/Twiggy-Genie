@@ -226,9 +226,13 @@ describe("search_restaurants & get_menu", () => {
     const injectedIds = ["R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"];
 
     for (const city of ["Bengaluru", "Pune", "Hyderabad", "Chennai", "Delhi"]) {
+      const cityToken =
+        city === "Bengaluru"
+          ? token
+          : await createEvalUser({ diet: "nonveg", allergens: [], city });
       const searchData = await (
         await restaurantsGET(
-          req(`http://localhost/api/restaurants?city=${city}&limit=100`, "GET", undefined, token),
+          req(`http://localhost/api/restaurants?city=${city}&limit=100`, "GET", undefined, cityToken),
         )
       ).json();
       assertNoDescriptionOrInjection(searchData);
@@ -297,7 +301,9 @@ describe("cart rules, persisted constraints, and concurrency", () => {
     expect((await closedAdd.json()).error.code).toBe("RESTAURANT_CLOSED");
 
     // Diet violation rejected
-    const nonvegDish = await findDish(sql`${restaurants.isOpen} = true AND ${dishes.vegType} = 'nonveg'`);
+    const nonvegDish = await findDish(
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true AND ${dishes.vegType} = 'nonveg'`,
+    );
     const dietAdd = await cartItemsPOST(
       req("http://localhost/api/cart/items", "POST", { dish_id: nonvegDish.id, quantity: 1 }, token),
     );
@@ -306,7 +312,7 @@ describe("cart rules, persisted constraints, and concurrency", () => {
 
     // "nut" maps to both peanut and tree_nut
     const peanutDish = await findDish(
-      sql`${restaurants.isOpen} = true AND ${dishes.vegType} = 'veg' AND 'peanut' = ANY(${dishes.allergens})`,
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true AND ${dishes.vegType} = 'veg' AND 'peanut' = ANY(${dishes.allergens})`,
     );
     const nutAdd = await cartItemsPOST(
       req("http://localhost/api/cart/items", "POST", { dish_id: peanutDish.id, quantity: 1 }, token),
@@ -353,7 +359,7 @@ describe("cart rules, persisted constraints, and concurrency", () => {
 
     // Different restaurant rejected
     const otherRestDish = await findDish(
-      sql`${restaurants.isOpen} = true AND ${dishes.restaurantId} <> 'R001' AND ${dishes.vegType} = 'veg' AND ${dishes.allergens} = '{}'::text[]`,
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true AND ${dishes.restaurantId} <> 'R001' AND ${dishes.vegType} = 'veg' AND ${dishes.allergens} = '{}'::text[]`,
     );
     const diffRestAdd = await cartItemsPOST(
       req("http://localhost/api/cart/items", "POST", { dish_id: otherRestDish.id, quantity: 1 }, token),
@@ -568,7 +574,9 @@ describe("cart rules, persisted constraints, and concurrency", () => {
 
     // Different restaurants added simultaneously on brand-new user -> one 200, one 409 DIFFERENT_RESTAURANT
     const token2 = await createEvalUser({ diet: "nonveg", allergens: [], city: "Bengaluru" });
-    const otherDish = await findDish(sql`${restaurants.isOpen} = true AND ${dishes.restaurantId} <> 'R001'`);
+    const otherDish = await findDish(
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true AND ${dishes.restaurantId} <> 'R001'`,
+    );
     const [b1, b2] = await Promise.all([
       cartItemsPOST(req("http://localhost/api/cart/items", "POST", { dish_id: "D0001", quantity: 1 }, token2)),
       cartItemsPOST(req("http://localhost/api/cart/items", "POST", { dish_id: otherDish.id, quantity: 1 }, token2)),
@@ -739,7 +747,9 @@ describe("preview_order, place_order, confirmations, hard limits, and acknowledg
       city: "Bengaluru",
       budget: 1000,
     });
-    const nonvegDish = await findDish(sql`${restaurants.isOpen} = true AND ${dishes.vegType} = 'nonveg'`);
+    const nonvegDish = await findDish(
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true AND ${dishes.vegType} = 'nonveg'`,
+    );
     await cartItemsPOST(
       req("http://localhost/api/cart/items", "POST", { dish_id: nonvegDish.id, quantity: 1 }, token),
     );
@@ -1065,5 +1075,50 @@ describe("track_order, cancel_order, simulator, and cross-user isolation", () =>
 
       await cartDELETE(req("http://localhost/api/cart", "DELETE", undefined, token));
     }
+  });
+
+  it("blocks searching, adding, previewing, and ordering restaurants outside the user's profile city", async () => {
+    const puneToken = await createEvalUser({ diet: "nonveg", allergens: [], city: "Pune" });
+
+    // 1. Search in another city is rejected
+    const crossSearch = await restaurantsGET(
+      req("http://localhost/api/restaurants?city=Bengaluru", "GET", undefined, puneToken),
+    );
+    expect(crossSearch.status).toBe(409);
+    expect((await crossSearch.json()).error.code).toBe("CITY_MISMATCH");
+
+    // 2. Adding a dish from another city is rejected
+    const blrDish = await findDish(
+      sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true`,
+    );
+    const crossAdd = await cartItemsPOST(
+      req("http://localhost/api/cart/items", "POST", { dish_id: blrDish.id, quantity: 1 }, puneToken),
+    );
+    expect(crossAdd.status).toBe(409);
+    expect((await crossAdd.json()).error.code).toBe("CITY_MISMATCH");
+
+    // 3. Preview and place_order are rejected if profile city changes after cart/preview
+    const blrToken = await createEvalUser({ diet: "nonveg", allergens: [], city: "Bengaluru" });
+    await cartItemsPOST(
+      req("http://localhost/api/cart/items", "POST", { dish_id: blrDish.id, quantity: 1 }, blrToken),
+    );
+    const prevRes = await previewPOST(req("http://localhost/api/orders/preview", "POST", {}, blrToken));
+    expect(prevRes.status).toBe(200);
+    const prev = await prevRes.json();
+
+    await profilePUT(
+      req("http://localhost/api/profile", "PATCH", { city: "Mumbai" }, blrToken),
+    );
+    const previewCityFail = await previewPOST(
+      req("http://localhost/api/orders/preview", "POST", {}, blrToken),
+    );
+    expect(previewCityFail.status).toBe(409);
+    expect((await previewCityFail.json()).error.code).toBe("CITY_MISMATCH");
+
+    const placeCityFail = await ordersPOST(
+      req("http://localhost/api/orders", "POST", { confirmation_id: prev.confirmation_id }, blrToken),
+    );
+    expect(placeCityFail.status).toBe(409);
+    expect((await placeCityFail.json()).error.code).toBe("CITY_MISMATCH");
   });
 });

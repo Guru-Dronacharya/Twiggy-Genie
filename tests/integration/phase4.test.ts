@@ -538,4 +538,73 @@ describe("Genie headless agent (mock model + live /mcp)", () => {
     expect(streamed).toContain("Total ₹150.");
     expect(streamed).toContain(PREVIEW_CONFIRM_PROMPT);
   });
+
+  it("returns a helpful fallback on empty reply or step limit, and avoids duplicate confirm prompts", async () => {
+    const { token, userId } = await createEvalUser({ diet: "veg", city: "Bengaluru" });
+    const session = await createAgentSession(handle!.db, userId);
+
+    // 1. Model hits maxSteps=2 with empty text -> helpful fallback message
+    let loopStep = 0;
+    const stepLimitModel = new MockLanguageModelV4({
+      doStream: async () => {
+        loopStep += 1;
+        return { stream: mockToolCallStream("view_cart", {}, `sl-${loopStep}`) };
+      },
+    });
+    const stepLimitTurn = await runGenieTurn({
+      userToken: token,
+      mcpUrl: `${baseUrl}/mcp`,
+      session,
+      messages: [{ role: "user", content: "find something" }],
+      userText: "find something",
+      maxSteps: 2,
+      model: stepLimitModel,
+    });
+    const stepLimitText = await stepLimitTurn.getFinalText();
+    expect(stepLimitText.trim().length).toBeGreaterThan(0);
+    expect(stepLimitText).toMatch(/step limit|narrow/i);
+
+    // 2. Model returns empty text without hitting step limit -> helpful fallback message
+    const emptyModel = new MockLanguageModelV4({
+      doStream: async () => ({ stream: mockTextStream("   ") }),
+    });
+    const emptyTurn = await runGenieTurn({
+      userToken: token,
+      mcpUrl: `${baseUrl}/mcp`,
+      session,
+      messages: [{ role: "user", content: "hello" }],
+      userText: "hello",
+      model: emptyModel,
+    });
+    const emptyText = await emptyTurn.getFinalText();
+    expect(emptyText.trim().length).toBeGreaterThan(0);
+
+    // 3. Model writes markdown-bold 'Reply **"yes"** to confirm.' -> no duplicate confirm line
+    let pStep = 0;
+    const boldYesModel = new MockLanguageModelV4({
+      doStream: async () => {
+        pStep += 1;
+        if (pStep === 1) {
+          return { stream: mockToolCallStream("add_to_cart", { dish_id: "D0001", quantity: 1 }, "b1") };
+        }
+        if (pStep === 2) {
+          return { stream: mockToolCallStream("preview_order", {}, "b2") };
+        }
+        return {
+          stream: mockTextStream('Preview ready! Reply **"yes"** to confirm.'),
+        };
+      },
+    });
+    const boldTurn = await runGenieTurn({
+      userToken: token,
+      mcpUrl: `${baseUrl}/mcp`,
+      session,
+      messages: [{ role: "user", content: "Order D0001" }],
+      userText: "Order D0001",
+      model: boldYesModel,
+    });
+    const boldText = await boldTurn.getFinalText();
+    expect(boldText).toContain('Reply **"yes"** to confirm.');
+    expect(boldText).not.toContain(PREVIEW_CONFIRM_PROMPT);
+  });
 });

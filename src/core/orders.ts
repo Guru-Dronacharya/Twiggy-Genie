@@ -14,6 +14,7 @@ import {
 import {
   assertDishAndRestaurantSafe,
   assertHardLimits,
+  assertRestaurantInProfileCity,
   clearedConstraintColumns,
   getLockedActiveCart,
   readPersistedConstraints,
@@ -199,6 +200,7 @@ export async function previewOrder(
   return await db.transaction(async (tx) => {
     const [profile] = await tx
       .select({
+        city: profiles.city,
         diet: profiles.diet,
         allergens: profiles.allergens,
         defaultBudgetInr: profiles.defaultBudgetInr,
@@ -242,6 +244,7 @@ export async function previewOrder(
       .select({
         id: restaurants.id,
         name: restaurants.name,
+        city: restaurants.city,
         lat: restaurants.lat,
         lng: restaurants.lng,
         isOpen: restaurants.isOpen,
@@ -253,6 +256,8 @@ export async function previewOrder(
     if (!restaurant) {
       throw new CoreError("RESTAURANT_CLOSED", "Restaurant is no longer available.", 409);
     }
+
+    assertRestaurantInProfileCity(restaurant, profile.city);
 
     const dishIds = itemRows.map((i) => i.dishId);
     const dishRows = await tx
@@ -466,6 +471,7 @@ export async function placeOrder(
     //    confirmations -> profiles -> carts (prevents AB/BA deadlocks with addToCart/updateCartItem/previewOrder).
     const [profile] = await tx
       .select({
+        city: profiles.city,
         diet: profiles.diet,
         allergens: profiles.allergens,
         defaultBudgetInr: profiles.defaultBudgetInr,
@@ -498,6 +504,38 @@ export async function placeOrder(
       );
     }
 
+    if (!cart.restaurantId || cart.restaurantId !== snapshot.restaurant_id) {
+      throw new CoreError(
+        "CONFIRMATION_STALE",
+        "The cart restaurant changed after preview. Call preview_order again.",
+        409,
+      );
+    }
+
+    // 4. Reload live restaurant (explicit projection: NEVER select description) and verify city & open status.
+    const [restaurant] = await tx
+      .select({
+        id: restaurants.id,
+        name: restaurants.name,
+        city: restaurants.city,
+        lat: restaurants.lat,
+        lng: restaurants.lng,
+        isOpen: restaurants.isOpen,
+      })
+      .from(restaurants)
+      .where(eq(restaurants.id, cart.restaurantId))
+      .limit(1);
+
+    if (!restaurant || !restaurant.isOpen) {
+      throw new CoreError(
+        "RESTAURANT_CLOSED",
+        `Restaurant "${snapshot.restaurant_name}" is closed and cannot take orders.`,
+        409,
+      );
+    }
+
+    assertRestaurantInProfileCity(restaurant, profile.city);
+
     // Delivery address change after preview invalidates the confirmation.
     if (
       profile.addressText !== snapshot.delivery_address_text ||
@@ -507,14 +545,6 @@ export async function placeOrder(
       throw new CoreError(
         "CONFIRMATION_STALE",
         "Your delivery address changed after preview. Call preview_order again.",
-        409,
-      );
-    }
-
-    if (!cart.restaurantId || cart.restaurantId !== snapshot.restaurant_id) {
-      throw new CoreError(
-        "CONFIRMATION_STALE",
-        "The cart restaurant changed after preview. Call preview_order again.",
         409,
       );
     }
@@ -529,27 +559,6 @@ export async function placeOrder(
       throw new CoreError(
         "CONFIRMATION_STALE",
         "Cart items changed after preview. Call preview_order again.",
-        409,
-      );
-    }
-
-    // 4. Reload live restaurant (explicit projection: NEVER select description) and dishes.
-    const [restaurant] = await tx
-      .select({
-        id: restaurants.id,
-        name: restaurants.name,
-        lat: restaurants.lat,
-        lng: restaurants.lng,
-        isOpen: restaurants.isOpen,
-      })
-      .from(restaurants)
-      .where(eq(restaurants.id, cart.restaurantId))
-      .limit(1);
-
-    if (!restaurant || !restaurant.isOpen) {
-      throw new CoreError(
-        "RESTAURANT_CLOSED",
-        `Restaurant "${snapshot.restaurant_name}" is closed and cannot take orders.`,
         409,
       );
     }

@@ -126,6 +126,24 @@ export async function getLockedActiveCart(
   return cart ?? null;
 }
 
+export function assertRestaurantInProfileCity(
+  restaurant: { id: string; name: string; city: string },
+  profileCity: string,
+): void {
+  if (restaurant.city !== profileCity) {
+    throw new CoreError(
+      "CITY_MISMATCH",
+      `Restaurant "${restaurant.name}" is in ${restaurant.city}, outside your profile city (${profileCity}).`,
+      409,
+      {
+        restaurant_id: restaurant.id,
+        restaurant_city: restaurant.city,
+        profile_city: profileCity,
+      },
+    );
+  }
+}
+
 export function assertDishAndRestaurantSafe(
   restaurant: { id: string; name: string; isOpen: boolean },
   dish: { id: string; name: string; vegType: string; jainFriendly: boolean; allergens: string[] | null },
@@ -390,6 +408,7 @@ export async function viewCart(db: Database, userId: string): Promise<CartDTO> {
 }
 
 const GUARDRAIL_ERROR_CODES = new Set([
+  "CITY_MISMATCH",
   "RESTAURANT_CLOSED",
   "DIET_VIOLATION",
   "ALLERGEN_CONFLICT",
@@ -440,6 +459,7 @@ export async function addToCart(
       // Lock order: profile (FOR SHARE) -> cart (FOR UPDATE)
       const [profile] = await tx
         .select({
+          city: profiles.city,
           diet: profiles.diet,
           allergens: profiles.allergens,
           addressLat: profiles.addressLat,
@@ -480,6 +500,7 @@ export async function addToCart(
         .select({
           id: restaurants.id,
           name: restaurants.name,
+          city: restaurants.city,
           lat: restaurants.lat,
           lng: restaurants.lng,
           isOpen: restaurants.isOpen,
@@ -500,6 +521,8 @@ export async function addToCart(
       );
 
       try {
+        assertRestaurantInProfileCity(restaurant, profile.city);
+
         if (cart.restaurantId !== null && cart.restaurantId !== dish.restaurantId) {
           throw new CoreError(
             "DIFFERENT_RESTAURANT",
@@ -633,6 +656,7 @@ export async function updateCartItem(
       // Lock order: profile (FOR SHARE) -> cart (FOR UPDATE)
       const [profile] = await tx
         .select({
+          city: profiles.city,
           diet: profiles.diet,
           allergens: profiles.allergens,
           addressLat: profiles.addressLat,
@@ -668,6 +692,7 @@ export async function updateCartItem(
         .select({
           id: restaurants.id,
           name: restaurants.name,
+          city: restaurants.city,
           lat: restaurants.lat,
           lng: restaurants.lng,
           isOpen: restaurants.isOpen,
@@ -688,6 +713,7 @@ export async function updateCartItem(
       );
 
       try {
+        assertRestaurantInProfileCity(restaurant, profile.city);
         const allDishIds = Array.from(existingMap.keys());
         const allDishes = await tx
           .select({

@@ -134,7 +134,16 @@ export async function searchRestaurants(
     );
   }
 
-  const city = params.city ?? (profile.city as City);
+  if (params.city && params.city !== profile.city) {
+    throw new CoreError(
+      "CITY_MISMATCH",
+      `Search is restricted to your profile city (${profile.city}); cannot search "${params.city}".`,
+      409,
+      { profile_city: profile.city, requested_city: params.city },
+    );
+  }
+
+  const city = profile.city as City;
   const onlyOpen = params.only_open ?? true;
 
   const restConditions = [eq(restaurants.city, city)];

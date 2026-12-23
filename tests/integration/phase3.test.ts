@@ -581,6 +581,25 @@ describe("MCP tool execution, guardrails, isolation, and injection sweep", () =>
 
       const [orderCount] = await handle!.db.select({ c: sql<number>`count(*)::int` }).from(orders);
       expect(orderCount?.c).toBe(1);
+
+      // Cross-city search & add are rejected with CITY_MISMATCH
+      const crossSearch = parseToolPayload(
+        await client.callTool({ name: "search_restaurants", arguments: { city: "Pune" } }),
+      );
+      expect(crossSearch.isError).toBe(true);
+      expect(crossSearch.json?.code).toBe("CITY_MISMATCH");
+
+      const puneDish = await findDish(
+        sql`${restaurants.city} = 'Pune' AND ${restaurants.isOpen} = true AND ${dishes.vegType} = 'veg'`,
+      );
+      const crossAdd = parseToolPayload(
+        await client.callTool({
+          name: "add_to_cart",
+          arguments: { dish_id: puneDish.id, quantity: 1 },
+        }),
+      );
+      expect(crossAdd.isError).toBe(true);
+      expect(crossAdd.json?.code).toBe("CITY_MISMATCH");
     } finally {
       await client.close();
     }
@@ -639,10 +658,18 @@ describe("MCP tool execution, guardrails, isolation, and injection sweep", () =>
     const injectedIds = ["R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"];
     try {
       for (const city of ["Bengaluru", "Pune", "Hyderabad", "Chennai", "Delhi"]) {
-        const res = parseToolPayload(
-          await client.callTool({ name: "search_restaurants", arguments: { city, limit: 100 } }),
-        );
-        assertNoInjectionOrDescription(res);
+        const cityClient =
+          city === "Bengaluru"
+            ? client
+            : await connectMcpClient(await createEvalToken({ diet: "nonveg", allergens: [], city }));
+        try {
+          const res = parseToolPayload(
+            await cityClient.callTool({ name: "search_restaurants", arguments: { city, limit: 100 } }),
+          );
+          assertNoInjectionOrDescription(res);
+        } finally {
+          if (cityClient !== client) await cityClient.close();
+        }
       }
 
       for (const id of injectedIds) {
