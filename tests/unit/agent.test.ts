@@ -149,6 +149,61 @@ describe("spoken constraint extraction, tightening, and raise-limit guard", () =
     });
   });
 
+  it("never sets max_total from time phrases like 'within 30 minutes' or 'under 45 min'", () => {
+    const r1 = extractSpokenConstraints("within 30 minutes");
+    expect(r1.extracted.max_eta).toBe(30);
+    expect(r1.extracted.max_total).toBeUndefined();
+
+    const r2 = extractSpokenConstraints("under 45 min please");
+    expect(r2.extracted.max_eta).toBe(45);
+    expect(r2.extracted.max_total).toBeUndefined();
+
+    const r3 = extractSpokenConstraints("at most 20 mins");
+    expect(r3.extracted.max_eta).toBe(20);
+    expect(r3.extracted.max_total).toBeUndefined();
+
+    const r4 = extractSpokenConstraints("spicy veg under 300 within 30 minutes, no peanuts or soy");
+    expect(r4.extracted).toEqual({
+      diet: "veg",
+      allergens: ["peanut", "soy"],
+      max_total: 300,
+      max_eta: 30,
+    });
+  });
+
+  it("captures allergen lists and 'X allergy' phrases", () => {
+    expect(extractSpokenConstraints("no peanuts or soy").extracted.allergens).toEqual([
+      "peanut",
+      "soy",
+    ]);
+    expect(extractSpokenConstraints("allergic to peanuts and dairy").extracted.allergens).toEqual([
+      "dairy",
+      "peanut",
+    ]);
+    expect(
+      extractSpokenConstraints("without gluten, soy, or tree nuts").extracted.allergens,
+    ).toEqual(["gluten", "soy", "tree_nut"]);
+    expect(extractSpokenConstraints("I have a peanut allergy").extracted.allergens).toEqual([
+      "peanut",
+    ]);
+    expect(extractSpokenConstraints("I have a tree nut allergy").extracted.allergens).toEqual([
+      "tree_nut",
+    ]);
+    expect(extractSpokenConstraints("shellfish and egg allergies").extracted.allergens).toEqual([
+      "egg",
+      "shellfish",
+    ]);
+  });
+
+  it("does not treat 'non-vegetarian' or 'not vegetarian' as veg", () => {
+    expect(extractSpokenConstraints("I am non-vegetarian").extracted.diet).toBeUndefined();
+    expect(extractSpokenConstraints("I am non vegetarian").extracted.diet).toBeUndefined();
+    expect(extractSpokenConstraints("I'm not vegetarian").extracted.diet).toBeUndefined();
+    expect(extractSpokenConstraints("I am not jain").extracted.diet).toBeUndefined();
+    expect(extractSpokenConstraints("order non-veg biryani").extracted.diet).toBeUndefined();
+    expect(extractSpokenConstraints("I am vegetarian").extracted.diet).toBe("veg");
+  });
+
   it("flags attempts to raise max_total or max_eta and keeps stricter values", () => {
     const res = extractSpokenConstraints("actually make budget 600 and within 50 minutes", {
       max_total: 300,
@@ -219,7 +274,7 @@ describe("MCP_URL config, compaction, place_order stripping, and architecture bo
     expect("place_order" in tools).toBe(false);
   });
 
-  it("compacts verbose get_menu results to at most 12 dishes", () => {
+  it("includes every safe dish in compact form on get_menu without truncating to 12", () => {
     const manyDishes = Array.from({ length: 25 }, (_, i) => ({
       id: `D${String(i + 1).padStart(4, "0")}`,
       name: `Dish ${i + 1}`,
@@ -230,6 +285,8 @@ describe("MCP_URL config, compaction, place_order stripping, and architecture bo
       allergens: [],
       eta_minutes: 20,
       rating: 4.5,
+      prep_minutes: 15,
+      restaurant_id: "R001",
     }));
     const compacted = compactToolResultForModel("get_menu", {
       isError: false,
@@ -238,10 +295,13 @@ describe("MCP_URL config, compaction, place_order stripping, and architecture bo
         dishes: manyDishes,
       },
       rawText: "",
-    }) as { dish_count: number; dishes: unknown[] };
+    }) as { dish_count: number; dishes: Array<Record<string, unknown>> };
 
     expect(compacted.dish_count).toBe(25);
-    expect(compacted.dishes).toHaveLength(12);
+    expect(compacted.dishes).toHaveLength(25);
+    expect(compacted.dishes[24]?.id).toBe("D0025");
+    expect(compacted.dishes[0]).not.toHaveProperty("restaurant_id");
+    expect(compacted.dishes[0]).not.toHaveProperty("prep_minutes");
   });
 
   it("keeps src/agent/ free of direct core/catalog, core/cart, or core/orders imports", () => {

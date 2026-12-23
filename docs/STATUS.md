@@ -8,7 +8,15 @@ Updated: 2026-12-22
 - Phase 3: `80ac83d`, live doc cleanup `6288382`.
 - Live URL: `https://twiggygenie-eight.vercel.app` (MCP at `https://twiggygenie-eight.vercel.app/mcp`).
 
-## Phase 4: Implemented & Verified with Mock Model (Real LLM Runs Awaiting API Key)
+## Phase 4: Hardened & Verified (Mock Tests Green; Live LLM Conversations Next)
+
+### Constraint & Compaction Fixes (Test-First)
+- **`src/agent/constraints.ts`:**
+  - Time phrases (`"within 30 minutes"`, `"under 45 min"`, `"at most 20 mins"`) are extracted first and stripped from `textForBudget` (plus negative lookahead), so they never set `max_total`.
+  - Allergen extraction now captures comma/`and`/`or` lists (`"no peanuts or soy"`, `"allergic to peanuts and dairy"`, `"without gluten, soy, or tree nuts"`) and `"<allergen(s)> allergy/allergies"` phrases (`"I have a peanut allergy"`).
+  - Diet extraction skips negated forms (`"non-vegetarian"`, `"non vegetarian"`, `"not vegetarian"`, `"non-veg"`, `"not jain"`), and also matches bare `"veg"`.
+- **`src/agent/guardrails.ts`:**
+  - Removed `.slice(0, 12)` from `get_menu` compaction; all safe dishes are returned in compact form (`id`, `name`, `price`, `veg_type`, `jain_friendly`, `spice_level`, `allergens`, `eta_minutes`, `rating`).
 
 ### Built
 - **Packages:** `ai@^7.1.18`, `@ai-sdk/react@^4.0.214`, `@ai-sdk/mcp@^2.0.121`, `@ai-sdk/google@^4.0.148`, `@ai-sdk/groq@^4.0.101` (natively compatible with `zod@4.6.7`).
@@ -43,8 +51,8 @@ Updated: 2026-12-22
 ### Verification Results
 - `npx drizzle-kit generate --name agent_sessions` → **PASS** (`0002_agent_sessions.sql`).
 - `npm run typecheck` (`tsc --noEmit`) → **PASS** (`0` errors).
-- `npm run test:unit` → **PASS** (`4` files, `42/42` tests in `5.87s`).
-- `npm run test:integration` → **PASS** (`4` files, `34/34` tests in `49.25s`: `phase1`: `8/8`, `phase2`: `13/13`, `phase3`: `7/7`, `phase4`: `6/6`).
+- `npm run test:unit` → **PASS** (`4` files, `45/45` tests in `6.55s`).
+- `npm run test:integration` → **PASS** (`4` files, `34/34` tests in `31.65s`: `phase1`: `8/8`, `phase2`: `13/13`, `phase3`: `7/7`, `phase4`: `6/6`).
 - `npm run build` (`next build`) → **PASS** (all `21` routes compiled and built).
 
 ### Deviations & Unfinished Items

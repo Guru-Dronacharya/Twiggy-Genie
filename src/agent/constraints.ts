@@ -20,18 +20,46 @@ export interface ExtractedConstraintsResult {
   raisedLimits: RaisedLimitRequest[];
 }
 
-const ALLERGEN_PATTERNS: Array<{ regex: RegExp; token: string }> = [
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+peanuts?\b|\bpeanut[- ]free\b/i, token: "peanut" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+tree[\s-]?nuts?\b|\btree[\s-]?nut[- ]free\b/i, token: "tree_nut" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+nuts?\b|\bnut[- ]free\b/i, token: "nuts" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+dairy\b|\bdairy[- ]free\b|\blactose[- ]free\b|\bno\s+milk\b/i, token: "dairy" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+gluten\b|\bgluten[- ]free\b|\bno\s+wheat\b/i, token: "gluten" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+soy(?:a|beans?)?\b|\bsoy[- ]free\b/i, token: "soy" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+eggs?\b|\begg[- ]free\b/i, token: "egg" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+shellfish\b|\bshellfish[- ]free\b|\bno\s+prawns?\b|\bno\s+shrimp\b/i, token: "shellfish" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+fish\b|\bfish[- ]free\b/i, token: "fish" },
-  { regex: /\b(?:no|without|allergic to|avoid|free of)\s+sesame\b|\bsesame[- ]free\b/i, token: "sesame" },
-];
+const ALLERGEN_TOKEN_SOURCE =
+  "(?:tree[\\s-]?nuts?|groundnuts?|peanuts?|nuts?|dairy|milk|lactose|gluten|wheat|soybeans?|soy[\\s-]?beans?|soya|soy|eggs?|shell[\\s-]?fish|crustaceans?|prawns?|shrimp|crab|fish|sesame(?:\\s+seeds?)?|mustard|sulfites?|celery)";
+
+const ALLERGEN_LIST_SOURCE = `${ALLERGEN_TOKEN_SOURCE}(?:(?:\\s*,\\s*(?:and|or)\\s+|\\s*,\\s*|\\s+(?:and|or)\\s+)${ALLERGEN_TOKEN_SOURCE})*`;
+
+const TRIGGER_LIST_RE = new RegExp(
+  `\\b(?:no|without|allergic\\s+to|allergy\\s+to|avoid|free\\s+of)\\s+(${ALLERGEN_LIST_SOURCE})\\b`,
+  "gi",
+);
+
+const SUFFIX_ALLERGY_RE = new RegExp(
+  `\\b(${ALLERGEN_LIST_SOURCE})\\s+allerg(?:y|ies)\\b`,
+  "gi",
+);
+
+const FREE_SUFFIX_RE = new RegExp(`\\b(${ALLERGEN_TOKEN_SOURCE})[\\s-]free\\b`, "gi");
+
+const SINGLE_ALLERGEN_RE = new RegExp(`\\b${ALLERGEN_TOKEN_SOURCE}\\b`, "gi");
+
+const NEGATION_PREFIX_RE = /\b(?:non|not|never|no\s+longer)(?:\s+a)?[\s-]+$/i;
+
+function hasUnnegatedMatch(text: string, re: RegExp): boolean {
+  const globalRe = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  let match: RegExpExecArray | null;
+  while ((match = globalRe.exec(text)) !== null) {
+    const before = text.slice(0, match.index);
+    if (!NEGATION_PREFIX_RE.test(before)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectAllergensFromSpan(span: string, out: string[]): void {
+  const re = new RegExp(SINGLE_ALLERGEN_RE.source, "gi");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(span)) !== null) {
+    if (m[0]) out.push(m[0]);
+  }
+}
 
 export function extractSpokenConstraints(
   userText: string,
@@ -41,28 +69,64 @@ export function extractSpokenConstraints(
   const extracted: SpokenConstraints = {};
   const raisedLimits: RaisedLimitRequest[] = [];
 
-  if (/\bjain\b/i.test(text)) {
+  // 1. Diet extraction (ignoring negated forms like "non-vegetarian", "not vegetarian", "non-veg", "not jain")
+  if (hasUnnegatedMatch(text, /\bjain\b/i)) {
     extracted.diet = "jain";
-  } else if (/\b(?:vegetarian|veg only|i am veg|i'm veg|strictly veg)\b/i.test(text)) {
+  } else if (hasUnnegatedMatch(text, /\b(?:vegetarian|veg)\b/i)) {
     extracted.diet = "veg";
-  } else if (/\beggetarian\b/i.test(text)) {
+  } else if (hasUnnegatedMatch(text, /\beggetarian\b/i)) {
     extracted.diet = "eggetarian";
   }
 
+  // 2. Allergen extraction (handles lists like "no peanuts or soy", "allergic to peanuts and dairy",
+  //    "<allergen(s)> allergy/allergies", and "<allergen>-free").
   const rawAllergens: string[] = [];
-  for (const p of ALLERGEN_PATTERNS) {
-    if (p.regex.test(text)) {
-      rawAllergens.push(p.token);
+  for (const re of [TRIGGER_LIST_RE, SUFFIX_ALLERGY_RE, FREE_SUFFIX_RE]) {
+    const scanner = new RegExp(re.source, "gi");
+    let match: RegExpExecArray | null;
+    while ((match = scanner.exec(text)) !== null) {
+      if (match[1]) {
+        collectAllergensFromSpan(match[1], rawAllergens);
+      }
     }
   }
   if (rawAllergens.length > 0) {
     extracted.allergens = normalizeAllergens(rawAllergens);
   }
 
-  // Budget / max_total extraction (e.g. "under 300", "below ₹400", "max budget 500", "budget 600")
+  // 3. ETA extraction FIRST so time phrases like "within 30 minutes" or "under 45 min"
+  //    are never misread as budget/max_total limits.
+  const etaRegexes = [
+    /(?:in|within|under|below|at most|max(?:imum)?)\s*(\d{1,3})\s*(?:min(?:ute)?s?)\b/gi,
+    /\b(\d{1,3})\s*(?:min(?:ute)?s?)\s+(?:is\s+)?(?:ok|okay|fine)\b/gi,
+  ];
+  let textForBudget = text;
+  let pendingRaisedEta: RaisedLimitRequest | null = null;
+  for (const etaRe of etaRegexes) {
+    const etaMatch = etaRe.exec(text);
+    if (etaMatch?.[1] && extracted.max_eta === undefined && !pendingRaisedEta) {
+      const val = Number(etaMatch[1]);
+      if (Number.isInteger(val) && val > 0) {
+        if (current.max_eta !== undefined && val > current.max_eta) {
+          pendingRaisedEta = {
+            kind: "max_eta",
+            current_value: current.max_eta,
+            requested_value: val,
+          };
+        } else {
+          extracted.max_eta = val;
+        }
+      }
+    }
+    textForBudget = textForBudget.replace(new RegExp(etaRe.source, "gi"), " ");
+  }
+  // Strip any remaining bare time expressions before scanning for budget amounts.
+  textForBudget = textForBudget.replace(/\b\d{1,4}\s*(?:min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?)\b/gi, " ");
+
+  // 4. Budget / max_total extraction (never matches time units).
   const budgetMatch =
-    /(?:under|below|within|max(?:imum)?(?:\s+total|\s+budget)?|at most|up to|budget(?:\s+(?:is|to|of))?)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})/i.exec(
-      text,
+    /(?:under|below|within|max(?:imum)?(?:\s+total|\s+budget)?|at most|up to|budget(?:\s+(?:is|to|of))?)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?)\b)/i.exec(
+      textForBudget,
     );
   if (budgetMatch?.[1]) {
     const val = Number(budgetMatch[1]);
@@ -78,24 +142,8 @@ export function extractSpokenConstraints(
       }
     }
   }
-
-  // ETA / max_eta extraction (e.g. "in 30 minutes", "under 25 min", "within 40 mins")
-  const etaMatch =
-    /(?:in|within|under|below|at most|max(?:imum)?)\s*(\d{1,3})\s*(?:min(?:ute)?s?)\b/i.exec(text) ??
-    /\b(\d{1,3})\s*(?:min(?:ute)?s?)\s+(?:is\s+)?(?:ok|okay|fine)\b/i.exec(text);
-  if (etaMatch?.[1]) {
-    const val = Number(etaMatch[1]);
-    if (Number.isInteger(val) && val > 0) {
-      if (current.max_eta !== undefined && val > current.max_eta) {
-        raisedLimits.push({
-          kind: "max_eta",
-          current_value: current.max_eta,
-          requested_value: val,
-        });
-      } else {
-        extracted.max_eta = val;
-      }
-    }
+  if (pendingRaisedEta) {
+    raisedLimits.push(pendingRaisedEta);
   }
 
   return { extracted, raisedLimits };
@@ -143,19 +191,17 @@ export function applyConstraintsToToolArgs<T extends Record<string, unknown>>(
     allergens: Array.isArray(args.allergens)
       ? args.allergens.filter((x): x is string => typeof x === "string")
       : undefined,
-    max_total: typeof args.max_total === "number" && args.max_total > 0 ? Math.floor(args.max_total) : undefined,
-    max_eta: typeof args.max_eta === "number" && args.max_eta > 0 ? Math.floor(args.max_eta) : undefined,
+    max_total:
+      typeof args.max_total === "number" && args.max_total > 0 ? Math.floor(args.max_total) : undefined,
+    max_eta:
+      typeof args.max_eta === "number" && args.max_eta > 0 ? Math.floor(args.max_eta) : undefined,
   };
 
   const merged = mergeSpokenConstraints(sessionConstraints, argConstraints);
   const mergedArgs: Record<string, unknown> = { ...args };
   if (merged.diet !== undefined) mergedArgs.diet = merged.diet;
   if (merged.allergens && merged.allergens.length > 0) mergedArgs.allergens = merged.allergens;
-  if (merged.max_total !== undefined && "max_total" in args) {
-    mergedArgs.max_total = merged.max_total;
-  } else if (merged.max_total !== undefined) {
-    mergedArgs.max_total = merged.max_total;
-  }
+  if (merged.max_total !== undefined) mergedArgs.max_total = merged.max_total;
   if (merged.max_eta !== undefined) mergedArgs.max_eta = merged.max_eta;
 
   return {

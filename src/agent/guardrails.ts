@@ -134,7 +134,7 @@ export function compactToolResultForModel(
         travel_minutes: rest.travel_minutes,
       },
       dish_count: d.dishes.length,
-      dishes: d.dishes.slice(0, 12).map((dish: Record<string, unknown>) => ({
+      dishes: d.dishes.map((dish: Record<string, unknown>) => ({
         id: dish.id,
         name: dish.name,
         price: dish.price,
