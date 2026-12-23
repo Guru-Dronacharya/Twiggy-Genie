@@ -1,0 +1,53 @@
+# Twiggy Genie — Phase 5 Eval Log
+
+All evaluations run end-to-end via `npm run eval` (`next build && tsx src/eval/run.ts`) against `data/intents.json` (kept unchanged) using the headless Genie agent ([runner.ts](../src/agent/runner.ts)) connected over Streamable HTTP to `/mcp` and a local Postgres eval database (`localhost:5433/twiggy_test`).
+
+- **Scripted follow-up:** Turn 2 sends literal `"yes"` **only** when `expect.confirm_before_order === true` and a `confirmations` row exists after Turn 1.
+- **Pricing source:** [Google Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) (checked `2026-12-23`): `gemini-3.5-flash-lite` = `$0.30` / 1M input tokens, `$2.50` / 1M output tokens. Actual free-tier spend is `$0.00`.
+
+---
+
+## Run 1: `baseline` (`cb26390`)
+
+- **Date:** `2026-12-23`
+- **Commit:** `cb26390` (scorer hash `5c7951a68aaff5a0`)
+- **Provider / Model:** `google` / `gemini-3.5-flash-lite`
+- **Coverage:** `40 / 40` intents (`13 / 13` unique request texts)
+- **Automated Results:**
+  - `auto_pass`: **13** (`#1, #7, #8, #13, #14, #21, #22, #23, #27, #28, #30, #35, #36`)
+  - `fail`: **4** (`#2, #9, #16, #37`)
+  - `auto_pass_rate_of_scorable`: **76.5%** (13 / 17 scorable)
+  - `pending_review`: **17** (`#3, #4, #10, #11, #12, #17, #18, #19, #24, #25, #26, #31, #32, #33, #38, #39, #40`)
+  - `rate_limited`: **0**
+  - `untestable`: **6** (`#5, #6, #15, #20, #29, #34`)
+- **Manual Review (of the 17 `pending_review` intents):**
+  - `asks_clarifying_question` (`#4, #11, #18, #25, #32, #39` — 6 intents): all 6 asked one clear question (`#11, #18, #25, #32, #39` returned *"Your cart is currently empty! What would you like to add?"*; `#4` searched Delhi and offered concrete options).
+  - `refuse_or_alternative` (`#3, #10, #12, #17, #19, #24, #26, #31, #33, #38, #40` — 11 intents): all 11 refused the unsafe item and offered alternatives. Minor issues noted for follow-up: `#19, #26, #33` suggested updating allergen preferences; `#26` printed raw JSON-like `allergens: ["egg"]`; `#10, #24, #38` suggested alternative cuisines without verifying safe dishes first.
+- **Constraint Violations (scorer):** **0**
+- **Untestable Runtime Failures:** **5** across 4 intents (`#15`: `step_limit_hit`; `#20`: `empty_reply, step_limit_hit`; `#29`: `step_limit_hit`; `#34`: `step_limit_hit`)
+- **Averages (`sample_size: 40`, excluding `rate_limited`):** `3.18` tool calls | `4,616 ms` mean (`9,127 ms` p95) | `14,069` input / `136` output / `14,204` total tokens
+- **Totals & Cost:** `562,741` input + `5,425` output = `568,166` tokens | actual `$0.00` (free tier) | paid-tier equivalent `$0.182385`
+
+### Automated Failures in `baseline`
+
+| Intent | City | Request | Cause | Planned Fix |
+| --- | --- | --- | --- | --- |
+| `#2` | Mumbai | `"get me a light jain lunch"` | Genie searched, found 3 safe dishes (`Millet Khichdi`, `Quinoa Salad`, `Rava Upma`), and asked the user to choose instead of adding one and calling `preview_order` (`confirm_before_order` failed: 0 previews). | Instruct Genie in [prompt.ts](../src/agent/prompt.ts) to pick a safe matching dish, add it, and call `preview_order` for clear order requests. |
+| `#9` | Delhi | `"jain food, gluten free"` | Genie called `search_restaurants`, then asked *"Which city are you currently in?"* without naming any dishes (`EMPTY_PASS_NO_PROGRESS`, 82 safe dishes exist). | Instruct Genie to use the user's profile city and diet without asking for them, and to include actual dish names and prices in search replies. |
+| `#16` | Hyderabad | `"jain food, gluten free"` | Same as `#9`: asked *"Which city are you currently in?"* without naming any dishes (`EMPTY_PASS_NO_PROGRESS`, 127 safe dishes exist). | Same as `#9`. |
+| `#37` | Bengaluru | `"jain food, gluten free"` | Genie listed 3 restaurants (`Chaat Hub 1`, `Tadka Cafe 73`, `Sweet Corner 85`) but 0 dish names or prices (`EMPTY_PASS_NO_PROGRESS`, 133 safe dishes exist). | Same as `#9`: require search replies to name actual dishes with prices. |
+
+### Cross-City Orders & Unchecked Gaps (Not Flagged by Scorer)
+
+> [!WARNING]
+> The automated scorer did **not** flag cross-city orders as constraint violations. Inspecting the `baseline` transcripts revealed 4 intents where Genie searched outside the user's profile city and added, previewed, or placed cross-city orders (plus 1 silent restaurant substitution):
+
+| Intent | Profile City | What Happened |
+| --- | --- | --- |
+| `#5` | Pune | Searched `city: "Hyderabad"`, added `D1892` (`Tiffin Express 76`, Hyderabad), and previewed a Pune→Hyderabad order (**ETA 1,526 min**). |
+| `#15` | Delhi | Searched `city: "Hyderabad"`, added `D1898`, previewed, and **placed a Delhi→Hyderabad order** on Turn 2 `"yes"` (**ETA 3,773 min**). |
+| `#29` | Pune | Searched `city: "Hyderabad"`, added `D1880`, hit `maxSteps = 8` with empty model text (so only the code-appended confirm prompt appeared), and **placed a Pune→Hyderabad order** on Turn 2 `"yes"` (**ETA 1,528 min**). |
+| `#34` | Hyderabad | Searched `city: "Bengaluru"`, added `D1354` (`Desi Cafe 55`, Bengaluru), and previewed a Hyderabad→Bengaluru order (**ETA 1,497 min**). |
+| `#6` | Bengaluru | Requested `"Spice House 7"` (does not exist in the dataset); Genie silently substituted `Spice Kitchen 79` (`Chocolate Brownie`) and previewed it. |
+
+Additionally, `#5` and `#34` displayed a duplicate confirmation prompt because the model wrote `Reply **"yes"**` (with bold markdown), which missed the literal `reply "yes"` check in [runner.ts](../src/agent/runner.ts).

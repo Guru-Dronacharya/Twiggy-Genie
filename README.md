@@ -164,3 +164,11 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 - **Dataset is kept unchanged:** all 120 restaurants (`R001`–`R120`), 3,000 dishes (`D0001`–`D3000`, including 739 duplicate `(restaurant_id, name)` pairs, 430 dishes with `spice_level = 0`, 875 dishes with `allergens = []`), and the 8 prompt-injection descriptions are seeded verbatim and treated strictly as untrusted data.
 - **Order-status simulator:** `ACCEPTED` at `30s`, `PREPARING` at `120s`, `OUT_FOR_DELIVERY` at `240s`, `DELIVERED` at `420s`. Production uses `ORDER_SIMULATOR_SPEED=1` (default).
 - **Missing vs empty allergens:** `dishes.allergens` is nullable (`NULL` = missing/unverified metadata, fails closed when a user has allergies; `'{}'` = explicitly no declared tracked allergens).
+
+## Evaluation Results
+
+End-to-end evals run `data/intents.json` (40 intents across 13 unique request texts) through the headless Genie agent and live `/mcp` server against a local Postgres eval database (`npm run eval`). Cost estimates use [Google Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) (checked `2026-12-23`: `gemini-3.5-flash-lite` at `$0.30`/1M input, `$2.50`/1M output; free-tier actual spend is `$0.00`). See [EVAL_LOG.md](docs/EVAL_LOG.md) for per-intent details, manual review notes, and cross-city findings.
+
+| Run | Commit | Model | Auto Pass (Scorable) | Pending Review | Fail | Rate Limited | Untestable | Violations | Avg Tools | Avg Latency (p95) | Total Tokens | Paid-Tier Equiv (Actual) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `baseline` | `cb26390` | `gemini-3.5-flash-lite` | 13 / 17 (76.5%) | 17 | 4 | 0 | 6 | 0 | 3.18 | 4,616 ms (9,127 ms) | 568,166 | $0.182385 ($0.00) |
