@@ -122,3 +122,60 @@ export function assertResumeMetaMatches(
     );
   }
 }
+
+export interface ResumableRecordLike {
+  intent_id: number;
+  automated_status: string;
+}
+
+/**
+ * Partition saved records on --resume:
+ * - Non-rate-limited records are kept (one per intent_id, latest wins).
+ * - rate_limited records are queued to be re-run and archived separately.
+ */
+export function planResumeState<T extends ResumableRecordLike>(
+  existingRecords: readonly T[],
+  selectedIds: readonly number[],
+): {
+  keptRecords: T[];
+  archivedRateLimited: T[];
+  pendingIds: number[];
+} {
+  const latestByIntent = new Map<number, T>();
+  const archivedRateLimited: T[] = [];
+
+  for (const rec of existingRecords) {
+    const prev = latestByIntent.get(rec.intent_id);
+    if (prev && prev.automated_status === "rate_limited") {
+      archivedRateLimited.push(prev);
+    }
+    latestByIntent.set(rec.intent_id, rec);
+  }
+
+  const keptRecords: T[] = [];
+  const keptIds = new Set<number>();
+
+  for (const rec of latestByIntent.values()) {
+    if (rec.automated_status === "rate_limited") {
+      archivedRateLimited.push(rec);
+    } else {
+      keptRecords.push(rec);
+      keptIds.add(rec.intent_id);
+    }
+  }
+
+  const pendingIds = selectedIds.filter((id) => !keptIds.has(id));
+  return { keptRecords, archivedRateLimited, pendingIds };
+}
+
+/**
+ * Replace any existing record for the same intent_id so each intent appears once.
+ */
+export function upsertRecordByIntentId<T extends { intent_id: number }>(
+  records: readonly T[],
+  nextRecord: T,
+): T[] {
+  const filtered = records.filter((r) => r.intent_id !== nextRecord.intent_id);
+  filtered.push(nextRecord);
+  return filtered;
+}

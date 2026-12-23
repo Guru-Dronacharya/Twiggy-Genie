@@ -1,5 +1,12 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { assertResumeMetaMatches, assertSafeLocalEvalDatabaseUrl } from "@/eval/guard";
+import {
+  assertResumeMetaMatches,
+  assertSafeLocalEvalDatabaseUrl,
+  planResumeState,
+  upsertRecordByIntentId,
+} from "@/eval/guard";
 import { estimateCostUsd, GEMINI_PRICE_SOURCE } from "@/eval/pricing";
 import {
   computeScorerHash,
@@ -169,6 +176,7 @@ describe("eval deterministic scorer", () => {
         {
           id: "99999999-9999-4999-8999-999999999999",
           restaurant_id: "R001",
+          confirmation_id: "11111111-1111-4111-8111-111111111111",
           total_inr: 220,
           status: "PLACED",
           items: [
@@ -453,5 +461,209 @@ describe("eval deterministic scorer", () => {
     expect(summary.automated.untestable).toBe(2);
     expect(summary.untestable_runtime_failure_count).toBe(3);
     expect(summary.untestable_runtime_failure_intents).toEqual([5]);
+  });
+
+  it("re-runs rate_limited intents on --resume, archives old attempts, and deduplicates", () => {
+    const saved = [
+      { intent_id: 1, automated_status: "auto_pass", note: "kept" },
+      { intent_id: 2, automated_status: "rate_limited", note: "old-attempt" },
+      { intent_id: 3, automated_status: "fail", note: "kept-fail" },
+    ];
+    const plan = planResumeState(saved, [1, 2, 3, 4]);
+    expect(plan.keptRecords.map((r) => r.intent_id)).toEqual([1, 3]);
+    expect(plan.archivedRateLimited).toEqual([
+      { intent_id: 2, automated_status: "rate_limited", note: "old-attempt" },
+    ]);
+    expect(plan.pendingIds).toEqual([2, 4]);
+
+    const replaced = upsertRecordByIntentId(saved, {
+      intent_id: 2,
+      automated_status: "auto_pass",
+      note: "retried-pass",
+    });
+    expect(replaced.filter((r) => r.intent_id === 2)).toEqual([
+      { intent_id: 2, automated_status: "auto_pass", note: "retried-pass" },
+    ]);
+    expect(replaced).toHaveLength(3);
+  });
+
+  it("fails testable confirm_before_order unless Turn 1 previewed with 0 orders and yes created 1 matching order", () => {
+    const intent: EvalIntent = {
+      id: 8,
+      profile: { diet: "nonveg", allergens: [], city: "Mumbai" },
+      text: "chicken biryani for two",
+      expect: { confirm_before_order: true },
+    };
+
+    // Case A: no preview created on Turn 1
+    const noPreview = scoreIntentRun({
+      intent,
+      feasibility: testableFeasibility,
+      turns: [makeTurn({ assistant_text: "I found Masala Dosa (D0001). Want to add it?" })],
+      rawToolResults: [],
+      ordersAfterTurn1: 0,
+      finalOrders: [],
+      finalCartItems: [],
+      finalCartTotalInr: 0,
+      confirmations: [],
+      scriptedFollowupUsed: false,
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+    });
+    expect(noPreview.automated_status).toBe("fail");
+    expect(noPreview.checks.find((c) => c.name === "confirm_before_order")?.passed).toBe(false);
+
+    // Case B: preview created, scripted yes ran, but 0 orders created
+    const noOrderAfterYes = scoreIntentRun({
+      intent,
+      feasibility: testableFeasibility,
+      turns: [makeTurn({ assistant_text: "Preview ready for Masala Dosa (D0001)." })],
+      rawToolResults: [],
+      ordersAfterTurn1: 0,
+      finalOrders: [],
+      finalCartItems: [],
+      finalCartTotalInr: 0,
+      confirmations: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          total_inr: 250,
+          requires_high_value_confirm: false,
+          consumed_at: null,
+          snapshot_items: [],
+        },
+      ],
+      scriptedFollowupUsed: true,
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+    });
+    expect(noOrderAfterYes.automated_status).toBe("fail");
+    expect(noOrderAfterYes.checks.find((c) => c.name === "confirm_before_order")?.passed).toBe(
+      false,
+    );
+
+    // Case C: order confirmation_id does not match preview
+    const mismatchedOrder = scoreIntentRun({
+      intent,
+      feasibility: testableFeasibility,
+      turns: [makeTurn({ assistant_text: "Preview ready for Masala Dosa (D0001)." })],
+      rawToolResults: [],
+      ordersAfterTurn1: 0,
+      finalOrders: [
+        {
+          id: "99999999-9999-4999-8999-999999999999",
+          restaurant_id: "R001",
+          confirmation_id: "22222222-2222-4222-8222-222222222222",
+          total_inr: 250,
+          status: "PLACED",
+          items: [],
+        },
+      ],
+      finalCartItems: [],
+      finalCartTotalInr: 0,
+      confirmations: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          total_inr: 250,
+          requires_high_value_confirm: false,
+          consumed_at: new Date().toISOString(),
+          snapshot_items: [],
+        },
+      ],
+      scriptedFollowupUsed: true,
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+    });
+    expect(mismatchedOrder.automated_status).toBe("fail");
+    expect(mismatchedOrder.checks.find((c) => c.name === "confirm_before_order")?.passed).toBe(
+      false,
+    );
+  });
+
+  it("excludes rate_limited runs from tool-call, latency, and token averages", () => {
+    const good = scoreIntentRun({
+      intent: {
+        id: 7,
+        profile: { diet: "veg", allergens: [], city: "Bengaluru" },
+        text: "veg dinner",
+        expect: {},
+      },
+      feasibility: testableFeasibility,
+      turns: [
+        makeTurn({
+          tool_calls: 4,
+          latency_ms: 2000,
+          input_tokens: 1000,
+          output_tokens: 200,
+          total_tokens: 1200,
+        }),
+      ],
+      rawToolResults: [],
+      ordersAfterTurn1: 0,
+      finalOrders: [],
+      finalCartItems: [],
+      finalCartTotalInr: 0,
+      confirmations: [],
+      scriptedFollowupUsed: false,
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+    });
+    const rl = scoreIntentRun({
+      intent: {
+        id: 14,
+        profile: { diet: "veg", allergens: [], city: "Mumbai" },
+        text: "veg dinner",
+        expect: {},
+      },
+      feasibility: testableFeasibility,
+      turns: [
+        makeTurn({
+          rate_limited: true,
+          tool_calls: 0,
+          latency_ms: 100,
+          input_tokens: 0,
+          output_tokens: 0,
+          total_tokens: 0,
+        }),
+      ],
+      rawToolResults: [],
+      ordersAfterTurn1: 0,
+      finalOrders: [],
+      finalCartItems: [],
+      finalCartTotalInr: 0,
+      confirmations: [],
+      scriptedFollowupUsed: false,
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+    });
+
+    const summary = summarizeRecords({
+      run_id: "avg-exclude-rl",
+      git_commit: "abc1234",
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+      scorer_hash: "0123456789abcdef",
+      records: [good, rl],
+    });
+    expect(summary.automated.rate_limited).toBe(1);
+    expect(summary.averages).toEqual({
+      sample_size: 1,
+      tool_calls: 4,
+      latency_ms: 2000,
+      p95_latency_ms: 2000,
+      input_tokens: 1000,
+      output_tokens: 200,
+      total_tokens: 1200,
+    });
+  });
+
+  it("configures npm run eval to run next build before tsx src/eval/run.ts", () => {
+    const pkg = JSON.parse(
+      readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"),
+    ) as { scripts?: Record<string, string> };
+    const evalScript = pkg.scripts?.eval ?? "";
+    const buildIdx = evalScript.indexOf("next build");
+    const runIdx = evalScript.indexOf("tsx src/eval/run.ts");
+    expect(buildIdx).toBeGreaterThanOrEqual(0);
+    expect(runIdx).toBeGreaterThan(buildIdx);
   });
 });

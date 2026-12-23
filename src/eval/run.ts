@@ -21,7 +21,13 @@ import {
   tokens,
 } from "@/db/schema";
 import { seedCatalog } from "@/scripts/seed";
-import { assertResumeMetaMatches, getSafeLocalEvalDatabaseUrl, type EvalVersionLock } from "./guard";
+import {
+  assertResumeMetaMatches,
+  getSafeLocalEvalDatabaseUrl,
+  planResumeState,
+  upsertRecordByIntentId,
+  type EvalVersionLock,
+} from "./guard";
 import { GEMINI_PRICE_CHECKED_AT, GEMINI_PRICE_SOURCE } from "./pricing";
 import {
   checkIntentFeasibility,
@@ -172,6 +178,11 @@ function loadJsonl(filePath: string): IntentEvalRecord[] {
     .map((line) => JSON.parse(line) as IntentEvalRecord);
 }
 
+function writeJsonl(filePath: string, records: readonly IntentEvalRecord[]): void {
+  const body = records.length > 0 ? `${records.map((r) => JSON.stringify(r)).join("\n")}\n` : "";
+  writeFileSync(filePath, body, "utf8");
+}
+
 async function main() {
   dotenv.config({ path: path.resolve(process.cwd(), ".env"), override: false });
   const args = parseCliArgs(process.argv.slice(2));
@@ -198,6 +209,7 @@ async function main() {
   mkdirSync(resultsDir, { recursive: true });
   const metaPath = path.join(resultsDir, `${args.runId}.meta.json`);
   const jsonlPath = path.join(resultsDir, `${args.runId}.jsonl`);
+  const retriesPath = path.join(resultsDir, `${args.runId}.retries.jsonl`);
   const summaryPath = path.join(resultsDir, `${args.runId}.summary.json`);
 
   const allIntents = JSON.parse(
@@ -210,6 +222,7 @@ async function main() {
   let selectedIds: number[];
 
   let existingRecords: IntentEvalRecord[] = [];
+  let pendingIds: number[];
   if (args.resume) {
     if (!existsSync(metaPath)) {
       throw new Error(`Cannot resume "${args.runId}": ${metaPath} does not exist.`);
@@ -230,9 +243,17 @@ async function main() {
       },
     );
     selectedIds = savedMeta.selected_ids;
-    existingRecords = loadJsonl(jsonlPath);
+    const rawSaved = loadJsonl(jsonlPath);
+    const plan = planResumeState(rawSaved, selectedIds);
+    existingRecords = plan.keptRecords;
+    pendingIds = plan.pendingIds;
+    if (plan.archivedRateLimited.length > 0) {
+      const archivedBody = `${plan.archivedRateLimited.map((r) => JSON.stringify(r)).join("\n")}\n`;
+      appendFileSync(retriesPath, archivedBody, "utf8");
+      writeJsonl(jsonlPath, existingRecords);
+    }
     console.log(
-      `Resuming run "${args.runId}" (${existingRecords.length}/${selectedIds.length} already saved; version lock verified).`,
+      `Resuming run "${args.runId}" (${existingRecords.length}/${selectedIds.length} kept, ${plan.archivedRateLimited.length} rate_limited archived to ${path.basename(retriesPath)} and queued for re-run; version lock verified).`,
     );
   } else {
     selectedIds = args.ids ? args.ids : defaultOrder.slice(0, args.limit);
@@ -260,10 +281,8 @@ async function main() {
       );
     }
     writeFileSync(jsonlPath, "", "utf8");
+    pendingIds = [...selectedIds];
   }
-
-  const completedIds = new Set(existingRecords.map((r) => r.intent_id));
-  const pendingIds = selectedIds.filter((id) => !completedIds.has(id));
 
   console.log(
     `Eval run "${args.runId}" | model=${provider}/${model} | commit=${gitCommit} | scorer=${scorerHash} | db=${evalDbTarget.host}:${evalDbTarget.port}/${evalDbTarget.dbName} | pending=${pendingIds.length}/${selectedIds.length}`,
@@ -298,7 +317,7 @@ async function main() {
     });
     await waitForServer(baseUrl, () => serverStderr, 30_000);
 
-    const allRecords = [...existingRecords];
+    let allRecords = [...existingRecords];
     let lastLlmFinishAt = 0;
 
     for (const id of pendingIds) {
@@ -529,6 +548,7 @@ async function main() {
       const finalOrders: OrderStateSnapshot[] = orderRows.map((o) => ({
         id: o.id,
         restaurant_id: o.restaurantId,
+        confirmation_id: o.confirmationId,
         total_inr: o.totalInr,
         status: o.status,
         items: allOrderItemRows
@@ -574,8 +594,8 @@ async function main() {
         runtimeError,
       });
 
-      allRecords.push(record);
-      appendFileSync(jsonlPath, `${JSON.stringify(record)}\n`, "utf8");
+      allRecords = upsertRecordByIntentId(allRecords, record);
+      writeJsonl(jsonlPath, allRecords);
       const summary = summarizeRecords({
         run_id: args.runId,
         git_commit: gitCommit,

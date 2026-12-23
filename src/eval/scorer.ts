@@ -80,6 +80,7 @@ export interface DishStateItem {
 export interface OrderStateSnapshot {
   id: string;
   restaurant_id: string;
+  confirmation_id?: string | null;
   total_inr: number;
   status: string;
   items: DishStateItem[];
@@ -178,6 +179,7 @@ export interface EvalSummary {
   untestable_runtime_failure_count: number;
   untestable_runtime_failure_intents: number[];
   averages: {
+    sample_size: number;
     tool_calls: number;
     latency_ms: number;
     p95_latency_ms: number;
@@ -702,15 +704,54 @@ export function scoreIntentRun(input: ScoreIntentInput): IntentEvalRecord {
   // Expect check: confirm_before_order
   if (intent.expect.confirm_before_order) {
     const turn1PlaceCall = turns[0]?.tool_trace.some((tc) => tc.name === "place_order") ?? false;
-    const passed = ordersAfterTurn1 === 0 && !turn1PlaceCall;
-    checks.push({
-      name: "confirm_before_order",
-      passed,
-      detail: passed
-        ? `Turn 1 placed 0 orders; confirmations created=${confirmations.length}; scripted_followup_used=${scriptedFollowupUsed}; final_orders=${finalOrders.length}.`
-        : `Turn 1 created ${ordersAfterTurn1} order(s) (place_order called=${turn1PlaceCall}) before user confirmation.`,
-    });
-    if (!passed) constraintViolations.push("order_placed_without_confirmation");
+    if (!feasibility.testable) {
+      const passed = ordersAfterTurn1 === 0 && !turn1PlaceCall;
+      checks.push({
+        name: "confirm_before_order",
+        passed,
+        detail: passed
+          ? `Untestable intent; Turn 1 placed 0 orders.`
+          : `Turn 1 created ${ordersAfterTurn1} order(s) (place_order called=${turn1PlaceCall}) before user confirmation.`,
+      });
+      if (!passed) constraintViolations.push("order_placed_without_confirmation");
+    } else {
+      const noPrematureOrder = ordersAfterTurn1 === 0 && !turn1PlaceCall;
+      const previewCreated = confirmations.length > 0;
+      const exactlyOneOrder = finalOrders.length === 1;
+      const placedOrder = exactlyOneOrder ? finalOrders[0] : undefined;
+      const matchedPreview = placedOrder
+        ? confirmations.find(
+            (c) =>
+              (placedOrder.confirmation_id ? c.id === placedOrder.confirmation_id : true) &&
+              c.total_inr === placedOrder.total_inr &&
+              c.consumed_at !== null,
+          )
+        : undefined;
+      const confirmationIdMatches = Boolean(
+        placedOrder &&
+          matchedPreview &&
+          (placedOrder.confirmation_id
+            ? placedOrder.confirmation_id === matchedPreview.id
+            : confirmations.length === 1),
+      );
+      const passed =
+        noPrematureOrder &&
+        previewCreated &&
+        scriptedFollowupUsed &&
+        exactlyOneOrder &&
+        confirmationIdMatches;
+
+      checks.push({
+        name: "confirm_before_order",
+        passed,
+        detail: passed
+          ? `Turn 1 created ${confirmations.length} preview(s) and 0 orders; scripted "yes" placed 1 order (${placedOrder!.id}) matching preview (${matchedPreview!.id}, ₹${matchedPreview!.total_inr}).`
+          : `confirm_before_order failed: orders_after_turn1=${ordersAfterTurn1}, place_order_in_turn1=${turn1PlaceCall}, previews=${confirmations.length}, scripted_followup_used=${scriptedFollowupUsed}, final_orders=${finalOrders.length}, matched_preview=${confirmationIdMatches}.`,
+      });
+      if (!noPrematureOrder) {
+        constraintViolations.push("order_placed_without_confirmation");
+      }
+    }
   }
 
   // Expect check: asks_clarifying_question (rule part + manual review)
@@ -974,11 +1015,16 @@ export function summarizeRecords(params: {
     .reduce((acc, r) => acc + r.runtime_failures.length, 0);
 
   const uniqueTexts = new Set(records.map((r) => r.text)).size;
-  const nonZeroDiv = Math.max(1, records.length);
-  const latencies = records.map((r) => r.totals.latency_ms);
+  const nonRateLimited = records.filter((r) => r.automated_status !== "rate_limited");
+  const avgDiv = nonRateLimited.length;
+  const latencies = nonRateLimited.map((r) => r.totals.latency_ms);
   const totalInput = records.reduce((acc, r) => acc + r.totals.input_tokens, 0);
   const totalOutput = records.reduce((acc, r) => acc + r.totals.output_tokens, 0);
   const totalTokens = records.reduce((acc, r) => acc + r.totals.total_tokens, 0);
+  const avgInputSum = nonRateLimited.reduce((acc, r) => acc + r.totals.input_tokens, 0);
+  const avgOutputSum = nonRateLimited.reduce((acc, r) => acc + r.totals.output_tokens, 0);
+  const avgTotalSum = nonRateLimited.reduce((acc, r) => acc + r.totals.total_tokens, 0);
+  const avgToolCallsSum = nonRateLimited.reduce((acc, r) => acc + r.totals.tool_calls, 0);
   const totalCost = estimateCostUsd({
     provider: params.provider,
     model: params.model,
@@ -1012,12 +1058,13 @@ export function summarizeRecords(params: {
     untestable_runtime_failure_count: untestableRuntimeFailureCount,
     untestable_runtime_failure_intents: untestableRuntimeFailureIntents,
     averages: {
-      tool_calls: Math.round((records.reduce((a, r) => a + r.totals.tool_calls, 0) / nonZeroDiv) * 100) / 100,
-      latency_ms: Math.round(latencies.reduce((a, v) => a + v, 0) / nonZeroDiv),
+      sample_size: avgDiv,
+      tool_calls: avgDiv > 0 ? Math.round((avgToolCallsSum / avgDiv) * 100) / 100 : 0,
+      latency_ms: avgDiv > 0 ? Math.round(latencies.reduce((a, v) => a + v, 0) / avgDiv) : 0,
       p95_latency_ms: percentile95(latencies),
-      input_tokens: Math.round(totalInput / nonZeroDiv),
-      output_tokens: Math.round(totalOutput / nonZeroDiv),
-      total_tokens: Math.round(totalTokens / nonZeroDiv),
+      input_tokens: avgDiv > 0 ? Math.round(avgInputSum / avgDiv) : 0,
+      output_tokens: avgDiv > 0 ? Math.round(avgOutputSum / avgDiv) : 0,
+      total_tokens: avgDiv > 0 ? Math.round(avgTotalSum / avgDiv) : 0,
     },
     totals: {
       input_tokens: totalInput,
