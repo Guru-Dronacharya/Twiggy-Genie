@@ -172,3 +172,4 @@ End-to-end evals run `data/intents.json` (40 intents across 13 unique request te
 | Run | Commit | Model | Auto Pass (Scorable) | Pending Review | Fail | Rate Limited | Untestable | Violations | Avg Tools | Avg Latency (p95) | Total Tokens | Paid-Tier Equiv (Actual) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `baseline` | `cb26390` | `gemini-3.5-flash-lite` | 13 / 17 (76.5%) | 17 | 4 | 0 | 6 | 0 | 3.18 | 4,616 ms (9,127 ms) | 568,166 | $0.182385 ($0.00) |
+| `round2` | `9fd508e` | `gemini-3.5-flash-lite` | 17 / 17 (100%) | 17 | 0 | 0 | 6 | 0 | 2.70 | 10,977 ms (23,298 ms) | 512,979 | $0.165197 ($0.00) |

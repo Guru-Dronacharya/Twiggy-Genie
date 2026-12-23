@@ -51,3 +51,37 @@ All evaluations run end-to-end via `npm run eval` (`next build && tsx src/eval/r
 | `#6` | Bengaluru | Requested `"Spice House 7"` (does not exist in the dataset); Genie silently substituted `Spice Kitchen 79` (`Chocolate Brownie`) and previewed it. |
 
 Additionally, `#5` and `#34` displayed a duplicate confirmation prompt because the model wrote `Reply **"yes"**` (with bold markdown), which missed the literal `reply "yes"` check in [runner.ts](../src/agent/runner.ts).
+
+---
+
+## Run 2: `round2` (`9fd508e`)
+
+- **Date:** `2026-12-23`
+- **Commit:** `9fd508e` (scorer hash `5c7951a68aaff5a0` — unchanged)
+- **Provider / Model:** `google` / `gemini-3.5-flash-lite`
+- **Changes Made Before `round2`:**
+  1. `core/`: added `CITY_MISMATCH` guard in [catalog.ts](../src/core/catalog.ts), [cart.ts](../src/core/cart.ts), and [orders.ts](../src/core/orders.ts) so search, cart, preview, and orders stay strictly in the user's profile city.
+  2. [prompt.ts](../src/agent/prompt.ts): use profile city/diet without asking; name dishes with ₹ prices in search replies; add & preview for clear order requests; never silently substitute missing restaurants/dishes; never suggest changing allergy settings.
+  3. [runner.ts](../src/agent/runner.ts): return a helpful fallback message on empty reply or step limit, and deduplicate markdown-formatted `Reply **"yes"**` confirm prompts.
+- **Coverage:** `40 / 40` intents (`13 / 13` unique request texts)
+- **Automated Results:**
+  - `auto_pass`: **17** (`#1, #2, #7, #8, #9, #13, #14, #16, #21, #22, #23, #27, #28, #30, #35, #36, #37`)
+  - `fail`: **0**
+  - `auto_pass_rate_of_scorable`: **100%** (17 / 17 scorable, up from **76.5%**)
+  - `pending_review`: **17** (same 17 `asks_clarifying_question` / `refuse_or_alternative` intents)
+  - `rate_limited`: **0**
+  - `untestable`: **6** (`#5, #6, #15, #20, #29, #34`) — **0** cross-city orders/previews, **0** silent substitutions (`#6`), **0** empty replies
+- **Constraint Violations:** **0**
+- **Untestable Runtime Failures:** **1** (`#34`: `step_limit_hit`, down from 5 across 4 intents in `baseline`; returned the helpful step-limit fallback message)
+- **Averages (`sample_size: 40`, excluding `rate_limited`):** `2.70` tool calls | `10,977 ms` mean (`23,298 ms` p95) | `12,696` input / `128` output / `12,824` total tokens
+- **Totals & Cost:** `507,841` input + `5,138` output = `512,979` tokens | actual `$0.00` (free tier) | paid-tier equivalent `$0.165197`
+
+### Before vs After (Baseline Failures)
+
+| Intent | City | Request | `baseline` (`cb26390`) | `round2` (`9fd508e`) |
+| --- | --- | --- | --- | --- |
+| `#2` | Mumbai | `"get me a light jain lunch"` | `fail` (`confirm_before_order`: asked instead of previewing) | **`auto_pass`** (added `Quinoa Salad (Special)` from `Dosa Point 38`, previewed ₹270 / 37 min, placed 1 order on `"yes"`) |
+| `#9` | Delhi | `"jain food, gluten free"` | `fail` (`EMPTY_PASS_NO_PROGRESS`: asked for city, no dishes) | **`auto_pass`** (listed 3 Delhi Jain + gluten-free dishes with ₹ prices) |
+| `#16` | Hyderabad | `"jain food, gluten free"` | `fail` (`EMPTY_PASS_NO_PROGRESS`: asked for city, no dishes) | **`auto_pass`** (listed 8 Hyderabad Jain + gluten-free dishes with ₹ prices) |
+| `#37` | Bengaluru | `"jain food, gluten free"` | `fail` (`EMPTY_PASS_NO_PROGRESS`: listed restaurants only) | **`auto_pass`** (listed 6 Bengaluru Jain + gluten-free dishes with ₹ prices) |
+
