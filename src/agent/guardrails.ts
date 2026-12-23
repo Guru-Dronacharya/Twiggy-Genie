@@ -182,11 +182,20 @@ export interface WrappedMcpState {
  * 9 MCP tools with spoken-constraint injection, confirmation invalidation,
  * compact results, and tool telemetry.
  */
+export interface RawToolResultEvent {
+  name: string;
+  args: Record<string, unknown>;
+  isError: boolean;
+  data: Record<string, unknown> | null;
+  rawText: string;
+}
+
 export function buildGuardedModelTools(
   rawTools: ToolSet,
   currentTurn: number,
   initialConstraints: SpokenConstraints,
   initialPending: PendingConfirmationState | null,
+  onToolResult?: (event: RawToolResultEvent) => void,
 ): { tools: ToolSet; state: WrappedMcpState } {
   const state: WrappedMcpState = {
     spokenConstraints: { ...initialConstraints },
@@ -263,6 +272,14 @@ export function buildGuardedModelTools(
             ...(parsed.isError
               ? { error_code: String(parsed.data?.code ?? "TOOL_ERROR") }
               : {}),
+          });
+
+          onToolResult?.({
+            name,
+            args: effectiveArgs,
+            isError: parsed.isError,
+            data: parsed.data,
+            rawText: parsed.rawText,
           });
 
           return compactToolResultForModel(name, parsed);

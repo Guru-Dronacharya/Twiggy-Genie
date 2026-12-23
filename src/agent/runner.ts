@@ -20,6 +20,7 @@ import {
 import {
   buildGuardedModelTools,
   extractMcpResultData,
+  type RawToolResultEvent,
   type ToolCallTraceEntry,
 } from "./guardrails";
 import { connectTwiggyMcp } from "./mcpClient";
@@ -72,6 +73,7 @@ export interface RunGenieTurnParams {
   maxHistoryMessages?: number;
   now?: Date;
   onLog?: (telemetry: TurnTelemetry) => void;
+  onToolResult?: (event: RawToolResultEvent) => void;
 }
 
 function compactHistory(messages: ModelMessage[], maxMessages: number): ModelMessage[] {
@@ -108,6 +110,65 @@ function formatPlacedOrderSummary(order: Record<string, unknown>): string {
  *   from the immediately preceding turn AND the user gave a whole-message "yes"
  *   or clicked the Confirm button.
  */
+export const PREVIEW_CONFIRM_PROMPT =
+  'Please reply "yes" or press Confirm to place your order.';
+
+const UUID_GLOBAL_RE =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+const CONFIRMATION_ID_LINE_RE =
+  /^[^\n]*(?:\*{0,2}confirmation[\s_-]*id\*{0,2})\s*:?\s*`?\[?removed\]?`?\s*\.?\s*$/gim;
+
+/**
+ * Strip raw confirmation UUIDs from a single text buffer (including while streaming
+ * via a rolling tail). Does NOT rewrite other wording.
+ */
+export function stripConfirmationIds(text: string, knownIds: readonly string[] = []): string {
+  let out = text;
+  for (const id of knownIds) {
+    if (id) {
+      out = out.split(id).join("");
+    }
+  }
+  out = out.replace(UUID_GLOBAL_RE, "");
+  out = out.replace(/`\s*`/g, "");
+  // Remove empty "Confirmation ID: " bullet/lines left behind after stripping.
+  out = out.replace(/^[ \t]*[-*]?[ \t]*\*{0,2}confirmation[\s_-]*id\*{0,2}\s*:?\s*`?\s*`?\s*\.?[ \t]*\n?/gim, "");
+  out = out.replace(CONFIRMATION_ID_LINE_RE, "");
+  return out;
+}
+
+/**
+ * Streaming filter that buffers enough trailing characters (40) to catch a
+ * 36-char UUID even when split across multiple stream chunks.
+ */
+export async function* filterStreamingConfirmationIds(
+  source: AsyncIterable<string>,
+  getKnownIds: () => readonly string[] = () => [],
+): AsyncIterable<string> {
+  const TAIL_SIZE = 64;
+  let pending = "";
+  for await (const chunk of source) {
+    pending += chunk;
+    if (pending.length > TAIL_SIZE) {
+      const cleaned = stripConfirmationIds(pending, getKnownIds());
+      if (cleaned.length > TAIL_SIZE) {
+        const emitLen = cleaned.length - TAIL_SIZE;
+        yield cleaned.slice(0, emitLen);
+        pending = cleaned.slice(emitLen);
+      } else {
+        pending = cleaned;
+      }
+    }
+  }
+  if (pending.length > 0) {
+    const cleaned = stripConfirmationIds(pending, getKnownIds());
+    if (cleaned.length > 0) {
+      yield cleaned;
+    }
+  }
+}
+
 export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTurnResult> {
   const startedAt = Date.now();
   const currentTurn = params.session.turn_index + 1;
@@ -157,6 +218,13 @@ export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTur
         placeTool.execute as (args: Record<string, unknown>, opts: unknown) => Promise<unknown>
       )(placeArgs, { toolCallId: `code-place-${currentTurn}`, messages: [] });
       const parsed = extractMcpResultData(rawRes);
+      params.onToolResult?.({
+        name: "place_order",
+        args: placeArgs,
+        isError: parsed.isError,
+        data: parsed.data,
+        rawText: parsed.rawText,
+      });
       const trace: ToolCallTraceEntry = {
         name: "place_order",
         args: placeArgs,
@@ -262,6 +330,7 @@ export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTur
     currentTurn,
     mergedInitialConstraints,
     basePending,
+    params.onToolResult,
   );
 
   let resolvedModel: LanguageModel;
@@ -370,7 +439,11 @@ export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTur
 
   async function* wrappedTextStream(): AsyncIterable<string> {
     try {
-      for await (const chunk of streamResult.textStream) {
+      const knownIds = () =>
+        state.pendingConfirmation?.confirmation_id
+          ? [state.pendingConfirmation.confirmation_id]
+          : [];
+      for await (const chunk of filterStreamingConfirmationIds(streamResult.textStream, knownIds)) {
         bufferedText += chunk;
         yield chunk;
       }
@@ -379,6 +452,18 @@ export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTur
           "Genie hit the free LLM tier rate limit. Please wait a few seconds and try again.";
         bufferedText += msg;
         yield msg;
+      }
+      // After a preview, append the standard confirm prompt from code (not regex-rewriting other wording).
+      if (state.previewShownThisTurn !== null && !rateLimited) {
+        const lower = bufferedText.toLowerCase();
+        if (!lower.includes("press confirm") && !lower.includes('reply "yes"')) {
+          const suffix =
+            bufferedText.trim().length > 0
+              ? `\n\n${PREVIEW_CONFIRM_PROMPT}`
+              : PREVIEW_CONFIRM_PROMPT;
+          bufferedText += suffix;
+          yield suffix;
+        }
       }
       streamConsumed = true;
     } catch (err) {

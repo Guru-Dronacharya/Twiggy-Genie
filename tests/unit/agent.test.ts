@@ -15,6 +15,11 @@ import {
   mergeSpokenConstraints,
 } from "@/agent/constraints";
 import { buildGuardedModelTools, compactToolResultForModel } from "@/agent/guardrails";
+import {
+  filterStreamingConfirmationIds,
+  PREVIEW_CONFIRM_PROMPT,
+  stripConfirmationIds,
+} from "@/agent/runner";
 
 const basePending: PendingConfirmationState = {
   confirmation_id: "11111111-1111-4111-8111-111111111111",
@@ -313,5 +318,36 @@ describe("MCP_URL config, compaction, place_order stripping, and architecture bo
       expect(content).not.toMatch(/from\s+["']@\/core\/(catalog|cart|orders)["']/);
       expect(content).not.toMatch(/from\s+["']\.\.\/core\/(catalog|cart|orders)["']/);
     }
+  });
+
+  it("strips raw confirmation UUIDs (including split across stream chunks) without rewriting other text", async () => {
+    const cid = "12345678-1234-4123-8123-123456789abc";
+    const sample = `Here is your preview:\n- Confirmation ID: \`${cid}\`\nTotal is ₹250.`;
+    const cleaned = stripConfirmationIds(sample, [cid]);
+    expect(cleaned).not.toContain(cid);
+    expect(cleaned).not.toMatch(/Confirmation ID/i);
+    expect(cleaned).toContain("Here is your preview:");
+    expect(cleaned).toContain("Total is ₹250.");
+
+    // Split right through the middle of the UUID across multiple stream chunks
+    const chunks = [
+      "Preview ready.\n",
+      "- Confirmation ID: `12345678-12",
+      "34-4123-8123-",
+      "123456789abc`\n",
+      "ETA: 22 min.",
+    ];
+    async function* source() {
+      for (const c of chunks) yield c;
+    }
+    let out = "";
+    for await (const c of filterStreamingConfirmationIds(source(), () => [cid])) {
+      out += c;
+    }
+    expect(out).not.toContain(cid);
+    expect(out).not.toMatch(/Confirmation ID/i);
+    expect(out).toContain("Preview ready.");
+    expect(out).toContain("ETA: 22 min.");
+    expect(PREVIEW_CONFIRM_PROMPT).toBe('Please reply "yes" or press Confirm to place your order.');
   });
 });

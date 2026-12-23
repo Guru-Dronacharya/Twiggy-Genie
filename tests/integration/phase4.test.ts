@@ -6,7 +6,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { runGenieTurn, type TurnTelemetry } from "@/agent/runner";
+import { PREVIEW_CONFIRM_PROMPT, runGenieTurn, type TurnTelemetry } from "@/agent/runner";
 import { createAgentSession, getOrCreateAgentSession, saveAgentSessionState } from "@/agent/session";
 import { updateCartItem } from "@/core/cart";
 import { updateProfileByUserId } from "@/core/users";
@@ -479,5 +479,63 @@ describe("Genie headless agent (mock model + live /mcp)", () => {
     const rlTel = await rlTurn.getTelemetry();
     expect(rlTel.rate_limited).toBe(true);
     expect(rlText).toMatch(/rate.?limit/i);
+  });
+
+  it("strips confirmation_id while streaming and appends the confirm prompt after a preview", async () => {
+    const { token, userId } = await createEvalUser({ diet: "veg", city: "Bengaluru" });
+    const session = await createAgentSession(handle!.db, userId);
+
+    let step = 0;
+    let previewId = "";
+    const m = new MockLanguageModelV4({
+      doStream: async () => {
+        step += 1;
+        if (step === 1) {
+          return { stream: mockToolCallStream("add_to_cart", { dish_id: "D0001", quantity: 1 }, "s1") };
+        }
+        if (step === 2) {
+          return { stream: mockToolCallStream("preview_order", {}, "s2") };
+        }
+        const half = Math.floor(previewId.length / 2);
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "text-start" as const, id: "t-1" },
+              { type: "text-delta" as const, id: "t-1", delta: "Summary ready.\n- Confirmation ID: `" },
+              { type: "text-delta" as const, id: "t-1", delta: previewId.slice(0, half) },
+              { type: "text-delta" as const, id: "t-1", delta: previewId.slice(half) },
+              { type: "text-delta" as const, id: "t-1", delta: "`\nTotal ₹150." },
+              { type: "text-end" as const, id: "t-1" },
+              mockFinish(50, 20),
+            ],
+          }),
+        };
+      },
+    });
+
+    const turn = await runGenieTurn({
+      userToken: token,
+      mcpUrl: `${baseUrl}/mcp`,
+      session,
+      messages: [{ role: "user", content: "Order D0001" }],
+      userText: "Order D0001",
+      model: m,
+      onToolResult: (ev) => {
+        if (ev.name === "preview_order" && ev.data?.confirmation_id) {
+          previewId = String(ev.data.confirmation_id);
+        }
+      },
+    });
+
+    let streamed = "";
+    for await (const chunk of turn.textStream) {
+      streamed += chunk;
+    }
+    expect(previewId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(streamed).not.toContain(previewId);
+    expect(streamed).not.toMatch(/Confirmation ID/i);
+    expect(streamed).toContain("Summary ready.");
+    expect(streamed).toContain("Total ₹150.");
+    expect(streamed).toContain(PREVIEW_CONFIRM_PROMPT);
   });
 });
