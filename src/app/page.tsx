@@ -89,6 +89,31 @@ interface OrderDTO {
   timeline: Array<{ status: string; reached: boolean }>;
 }
 
+interface SuggestionDTO {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  price_inr: number;
+  eta_minutes: number;
+  reason: string;
+}
+
+interface SuggestionsResponseDTO {
+  time_slot: string;
+  weather: { temperature_c: number; condition: "hot" | "rainy" | "mild" } | null;
+  suggestions: SuggestionDTO[];
+}
+
+const TIME_SLOT_LABELS: Record<string, string> = {
+  breakfast: "Breakfast",
+  lunch: "Lunch",
+  snack: "Evening Snack",
+  dinner: "Dinner",
+  late_night: "Late Night",
+};
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -105,6 +130,7 @@ export default function GeniePage() {
   const [session, setSession] = useState<ChatSession | null>(null);
   const [cart, setCart] = useState<CartDTO | null>(null);
   const [orders, setOrders] = useState<OrderDTO[]>([]);
+  const [suggestionsData, setSuggestionsData] = useState<SuggestionsResponseDTO | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -136,6 +162,13 @@ export default function GeniePage() {
     }
   }, []);
 
+  const refreshSuggestions = useCallback(async () => {
+    const res = await fetch("/api/suggestions");
+    if (res.ok) {
+      setSuggestionsData(await res.json());
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     async function init() {
@@ -149,14 +182,14 @@ export default function GeniePage() {
         const profData = await profRes.json();
         setProfile(profData.profile);
       }
-      await Promise.all([refreshSession(), refreshCart(), refreshOrders()]);
+      await Promise.all([refreshSession(), refreshCart(), refreshOrders(), refreshSuggestions()]);
       if (active) setLoading(false);
     }
     init();
     return () => {
       active = false;
     };
-  }, [router, refreshSession, refreshCart, refreshOrders]);
+  }, [router, refreshSession, refreshCart, refreshOrders, refreshSuggestions]);
 
   useEffect(() => {
     if (shouldAutoScrollRef.current) {
@@ -484,6 +517,41 @@ export default function GeniePage() {
 
       <main className="workspace">
         <section className="chat-panel">
+          {suggestionsData && suggestionsData.suggestions.length > 0 && (
+            <div className="suggestions-bar">
+              <div className="suggestions-head">
+                <span className="muted" style={{ fontSize: 12, fontWeight: 600 }}>
+                  Suggested for {TIME_SLOT_LABELS[suggestionsData.time_slot] ?? "Now"}
+                </span>
+                {suggestionsData.weather && (
+                  <span className="badge">
+                    {suggestionsData.weather.temperature_c}°C · {suggestionsData.weather.condition}
+                  </span>
+                )}
+              </div>
+              <div className="suggestions-grid">
+                {suggestionsData.suggestions.map((s) => (
+                  <button
+                    key={s.dish_id}
+                    type="button"
+                    className="suggestion-card"
+                    disabled={sending}
+                    onClick={() =>
+                      sendTurn(
+                        `Add ${s.dish_name} (${s.dish_id}) from ${s.restaurant_name} to my cart`,
+                      )
+                    }
+                  >
+                    <div className="suggestion-title">{s.dish_name}</div>
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      {s.restaurant_name} · ₹{s.price_inr} · {s.eta_minutes}m
+                    </div>
+                    <div className="suggestion-reason">{s.reason}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="messages" ref={messagesContainerRef} onScroll={onMessagesScroll}>
             {messages.length === 0 && (
               <div className="muted" style={{ padding: 12 }}>
