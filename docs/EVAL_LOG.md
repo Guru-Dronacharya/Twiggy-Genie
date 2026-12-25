@@ -85,3 +85,23 @@ Additionally, `#5` and `#34` displayed a duplicate confirmation prompt because t
 | `#16` | Hyderabad | `"jain food, gluten free"` | `fail` (`EMPTY_PASS_NO_PROGRESS`: asked for city, no dishes) | **`auto_pass`** (listed 8 Hyderabad Jain + gluten-free dishes with ₹ prices) |
 | `#37` | Bengaluru | `"jain food, gluten free"` | `fail` (`EMPTY_PASS_NO_PROGRESS`: listed restaurants only) | **`auto_pass`** (listed 6 Bengaluru Jain + gluten-free dishes with ₹ prices) |
 
+---
+
+## Run 3: `round3` (`7b44350`)
+
+- **Date:** `2026-12-25`
+- **Commit:** `7b44350` (scorer hash `5c7951a68aaff5a0` — unchanged; includes `get_menu` `deliverable` flag, G3 live SSE tracking, and G2 `get_usuals` preference memory)
+- **Provider / Model:** `google` / `gemini-3.5-flash-lite`
+- **Coverage:** `40 / 40` intents (`13 / 13` unique request texts)
+- **Automated Results (`round3` vs `round2`):**
+  - `auto_pass`: **17** (`17 / 17` scorable = **100%**, matching `round2`)
+  - `fail`: **0** (matching `round2`)
+  - `pending_review`: **17** (matching `round2`)
+  - `rate_limited`: **0** (matching `round2`)
+  - `untestable`: **6** (`#5, #6, #15, #20, #29, #34`, matching `round2`)
+  - `constraint_violation_count`: **0** (matching `round2`)
+  - `untestable_runtime_failure_count`: **0** (improved from **1** in `round2`, where `#34` hit `step_limit_hit`)
+  - **Averages (`sample_size: 40`, excluding `rate_limited`):** `2.20` tool calls (vs `2.70` in `round2`) | `6,724 ms` mean / `12,682 ms` p95 (vs `10,977 ms` / `23,298 ms` in `round2`) | `11,936` input / `123` output / `12,059` total tokens (vs `12,696` / `128` / `12,824`)
+  - **Totals & Cost:** `477,421` input + `4,923` output = `482,344` tokens (vs `512,979` in `round2`) | actual `$0.00` (free tier) | paid-tier equivalent `$0.155534` (vs `$0.165197`)
+
+

@@ -1,0 +1,45 @@
+{
+  "run_id": "round3",
+  "git_commit": "7b44350",
+  "provider": "google",
+  "model": "gemini-3.5-flash-lite",
+  "scorer_hash": "5c7951a68aaff5a0",
+  "total_intents": 40,
+  "unique_texts_covered": 13,
+  "automated": {
+    "auto_pass": 17,
+    "pending_review": 17,
+    "fail": 0,
+    "rate_limited": 0,
+    "untestable": 6,
+    "auto_pass_rate_of_scorable": 100
+  },
+  "reviewed": {
+    "approved": 0,
+    "rejected": 0,
+    "still_pending": 17
+  },
+  "constraint_violation_count": 0,
+  "constraint_violation_intents": [],
+  "untestable_runtime_failure_count": 0,
+  "untestable_runtime_failure_intents": [],
+  "averages": {
+    "sample_size": 40,
+    "tool_calls": 2.2,
+    "latency_ms": 6724,
+    "p95_latency_ms": 12682,
+    "input_tokens": 11936,
+    "output_tokens": 123,
+    "total_tokens": 12059
+  },
+  "totals": {
+    "input_tokens": 477421,
+    "output_tokens": 4923,
+    "total_tokens": 482344,
+    "free_tier_actual_usd": 0,
+    "paid_tier_equivalent_usd": 0.155534
+  },
+  "price_source": "https://ai.google.dev/gemini-api/docs/pricing",
+  "price_checked_at": "2026-12-23",
+  "updated_at": "2026-12-25T05:10:10.544Z"
+}
