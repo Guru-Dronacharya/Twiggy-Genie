@@ -15,6 +15,7 @@ Updated: 2026-12-25
 - **Post-`essentials-done` Features (G3 & G2):**
   - **G3 (`52f1d51`):** Authenticated SSE live order tracking in chat (`GET /api/orders/stream`, `src/lib/orderStatusMessages.ts`, `src/app/page.tsx`) with Vercel-safe reconnects, `(order_id, status)` deduplication across reloads/reconnects, terminal stop, strict user isolation, and zero LLM calls (`tests/integration/g3.test.ts`).
   - **G2 (`4e84f60`):** Preference memory (`src/core/usuals.ts`, read-only MCP tool `get_usuals`) derived from past non-cancelled orders, re-checking current diet, allergens, city, open status, and live prices (`tests/integration/g2.test.ts`).
+  - **UI Layout (`91c8fb7`) & Context Suggestions:** Viewport-fit desktop layout (`100dvh`, independent chat/sidebar scrolling, near-bottom auto-scroll via `src/lib/chatScroll.ts`, mobile stacking) and `GET /api/suggestions` (`src/core/suggestions.ts`, `Asia/Kolkata` time-of-day + cached Open-Meteo weather with graceful fallback, zero LLM calls, suggestion cards above chat).
 
 ## Notes & Remaining Operational Items
 - **Manual review (`round2`):** The 17 `pending_review` records in `evals/results/round2.summary.json` remain `still_pending` in JSON until formal sign-off.

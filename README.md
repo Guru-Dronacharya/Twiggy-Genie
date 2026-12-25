@@ -153,6 +153,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 ### Commerce API (all require auth)
 - `GET /api/restaurants` (stays in the user's profile city; includes up to `sample_dish_limit` safe `sample_dishes`, default `3`, max `5`)
 - `GET /api/restaurants/[id]/menu` (works for any city; marks `deliverable: false` outside the user's profile city; `restaurants.description` is never returned)
+- `GET /api/suggestions` (up to 3 safe, in-budget dishes scored by `Asia/Kolkata` time of day and optional Open-Meteo weather; zero LLM calls)
 - `GET /api/cart`, `DELETE /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/[dishId]` (`quantity >= 1`), `DELETE /api/cart/items/[dishId]`
 - `POST /api/orders/preview`, `GET /api/orders`, `POST /api/orders`, `GET /api/orders/[id]`, `POST /api/orders/[id]/cancel`, `GET /api/orders/stream` (authenticated SSE live order status stream)
 
