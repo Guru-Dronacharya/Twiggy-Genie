@@ -4,8 +4,9 @@ TypeScript + Next.js + Postgres (Drizzle / `pg`) + MCP server (`mcp-handler` v2 
 
 - **Live URL:** https://twiggygenie-eight.vercel.app
 - **Live MCP endpoint:** `https://twiggygenie-eight.vercel.app/mcp` (Streamable HTTP, Bearer auth required)
+- **Architecture:** See [ARCHITECTURE.md](ARCHITECTURE.md) for component layout, confirmation gating, guardrails, injection handling, and eval design.
 
-> Phase 4 adds the Genie web UI (`/`, `/login`, `/signup`, `/profile`) and headless agent (`src/agent/`).
+> Web UI (`/`, `/login`, `/signup`, `/profile`) and headless Genie agent (`src/agent/`) are backed by `/mcp` and `src/core/`.
 
 ## Local Setup
 
@@ -150,8 +151,8 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 - `POST /api/tokens/mcp`, `GET /api/tokens/mcp`, `DELETE /api/tokens/mcp/[id]`
 
 ### Commerce API (all require auth)
-- `GET /api/restaurants` (includes up to `sample_dish_limit` safe `sample_dishes`, default `3`, max `5`)
-- `GET /api/restaurants/[id]/menu` (`restaurants.description` is never returned)
+- `GET /api/restaurants` (stays in the user's profile city; includes up to `sample_dish_limit` safe `sample_dishes`, default `3`, max `5`)
+- `GET /api/restaurants/[id]/menu` (works for any city; marks `deliverable: false` outside the user's profile city; `restaurants.description` is never returned)
 - `GET /api/cart`, `DELETE /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/[dishId]` (`quantity >= 1`), `DELETE /api/cart/items/[dishId]`
 - `POST /api/orders/preview`, `GET /api/orders`, `POST /api/orders`, `GET /api/orders/[id]`, `POST /api/orders/[id]/cancel`
 
@@ -167,7 +168,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 
 ## Evaluation Results
 
-End-to-end evals run `data/intents.json` (40 intents across 13 unique request texts) through the headless Genie agent and live `/mcp` server against a local Postgres eval database (`npm run eval`). Cost estimates use [Google Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) (checked `2026-12-23`: `gemini-3.5-flash-lite` at `$0.30`/1M input, `$2.50`/1M output; free-tier actual spend is `$0.00`). See [EVAL_LOG.md](docs/EVAL_LOG.md) for per-intent details, manual review notes, and cross-city findings.
+End-to-end evals run `data/intents.json` (40 intents across 13 unique request texts) through the headless Genie agent and live `/mcp` server against a local Postgres eval database (`npm run eval`). Cost estimates use [Google Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) (checked `2026-12-23`: `gemini-3.5-flash-lite` at `$0.30`/1M input, `$2.50`/1M output; free-tier actual spend is `$0.00`). Results below come from `baseline` (commit `cb26390`) and `round2` (commit `9fd508e`). See [EVAL_LOG.md](docs/EVAL_LOG.md) for per-intent details, manual review notes, and cross-city findings.
 
 | Run | Commit | Model | Auto Pass (Scorable) | Pending Review | Fail | Rate Limited | Untestable | Violations | Avg Tools | Avg Latency (p95) | Total Tokens | Paid-Tier Equiv (Actual) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

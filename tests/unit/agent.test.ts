@@ -296,12 +296,15 @@ describe("MCP_URL config, compaction, place_order stripping, and architecture bo
     const compacted = compactToolResultForModel("get_menu", {
       isError: false,
       data: {
-        restaurant: { id: "R001", name: "Test", cuisine: "South Indian", is_open: true, travel_minutes: 5 },
+        deliverable: false,
+        restaurant: { id: "R001", name: "Test", city: "Bengaluru", cuisine: "South Indian", is_open: true, deliverable: false, travel_minutes: 5 },
         dishes: manyDishes,
       },
       rawText: "",
-    }) as { dish_count: number; dishes: Array<Record<string, unknown>> };
+    }) as { deliverable: boolean; restaurant: { deliverable: boolean }; dish_count: number; dishes: Array<Record<string, unknown>> };
 
+    expect(compacted.deliverable).toBe(false);
+    expect(compacted.restaurant.deliverable).toBe(false);
     expect(compacted.dish_count).toBe(25);
     expect(compacted.dishes).toHaveLength(25);
     expect(compacted.dishes[24]?.id).toBe("D0025");

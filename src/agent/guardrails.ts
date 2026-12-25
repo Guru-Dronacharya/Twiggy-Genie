@@ -126,11 +126,14 @@ export function compactToolResultForModel(
   if (toolName === "get_menu" && Array.isArray(d.dishes)) {
     const rest = (d.restaurant ?? {}) as Record<string, unknown>;
     return {
+      deliverable: d.deliverable ?? rest.deliverable,
       restaurant: {
         id: rest.id,
         name: rest.name,
+        city: rest.city,
         cuisine: rest.cuisine,
         is_open: rest.is_open,
+        deliverable: rest.deliverable ?? d.deliverable,
         travel_minutes: rest.travel_minutes,
       },
       dish_count: d.dishes.length,

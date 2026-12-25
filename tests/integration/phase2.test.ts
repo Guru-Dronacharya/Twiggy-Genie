@@ -1087,6 +1087,24 @@ describe("track_order, cancel_order, simulator, and cross-user isolation", () =>
     expect(crossSearch.status).toBe(409);
     expect((await crossSearch.json()).error.code).toBe("CITY_MISMATCH");
 
+    // 1b. get_menu works for any city, marked deliverable: false outside profile city and deliverable: true inside
+    const blrMenuRes = await menuGET(
+      req("http://localhost/api/restaurants/R001/menu", "GET", undefined, puneToken),
+      { params: Promise.resolve({ id: "R001" }) },
+    );
+    expect(blrMenuRes.status).toBe(200);
+    const blrMenu = await blrMenuRes.json();
+    expect(blrMenu.deliverable).toBe(false);
+    expect(blrMenu.restaurant.deliverable).toBe(false);
+    expect(blrMenu.dishes.length).toBeGreaterThan(0);
+
+    const puneRestMenuRes = await menuGET(
+      req("http://localhost/api/restaurants/R023/menu", "GET", undefined, puneToken),
+      { params: Promise.resolve({ id: "R023" }) },
+    );
+    expect(puneRestMenuRes.status).toBe(200);
+    expect((await puneRestMenuRes.json()).deliverable).toBe(true);
+
     // 2. Adding a dish from another city is rejected
     const blrDish = await findDish(
       sql`${restaurants.city} = 'Bengaluru' AND ${restaurants.isOpen} = true`,

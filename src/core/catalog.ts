@@ -323,6 +323,7 @@ export async function getMenu(
   restaurantId: string,
   params: MenuParams = {},
 ): Promise<{
+  deliverable: boolean;
   restaurant: {
     id: string;
     name: string;
@@ -333,6 +334,7 @@ export async function getMenu(
     rating: number;
     open_hours: string;
     is_open: boolean;
+    deliverable: boolean;
     price_band: number;
     distance_km: number;
     travel_minutes: number;
@@ -345,6 +347,7 @@ export async function getMenu(
 }> {
   const [profile] = await db
     .select({
+      city: profiles.city,
       addressLat: profiles.addressLat,
       addressLng: profiles.addressLng,
       diet: profiles.diet,
@@ -391,8 +394,14 @@ export async function getMenu(
     },
   );
 
+  const deliverable = restaurant.city === profile.city;
   const untracked = getUntrackedAllergens(effective.allergens);
   const warnings: string[] = [];
+  if (!deliverable) {
+    warnings.push(
+      `This restaurant is in ${restaurant.city}, outside your profile city (${profile.city}), and is not deliverable to your address.`,
+    );
+  }
   if (!restaurant.isOpen) {
     warnings.push("This restaurant is currently closed and cannot take orders.");
   }
@@ -466,6 +475,7 @@ export async function getMenu(
   }
 
   return {
+    deliverable,
     restaurant: {
       id: restaurant.id,
       name: restaurant.name,
@@ -476,6 +486,7 @@ export async function getMenu(
       rating: restaurant.rating,
       open_hours: restaurant.openHours,
       is_open: restaurant.isOpen,
+      deliverable,
       price_band: restaurant.priceBand,
       distance_km: etaBase.distance_km,
       travel_minutes: etaBase.travel_minutes,

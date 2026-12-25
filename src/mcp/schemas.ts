@@ -230,6 +230,7 @@ export const getMenuInputSchema = z.object({
 });
 
 export const getMenuOutputSchema = z.object({
+  deliverable: z.boolean(),
   restaurant: z.object({
     id: z.string(),
     name: z.string(),
@@ -240,6 +241,7 @@ export const getMenuOutputSchema = z.object({
     rating: z.number(),
     open_hours: z.string(),
     is_open: z.boolean(),
+    deliverable: z.boolean(),
     price_band: z.number().int(),
     distance_km: z.number(),
     travel_minutes: z.number().int(),

@@ -582,7 +582,19 @@ describe("MCP tool execution, guardrails, isolation, and injection sweep", () =>
       const [orderCount] = await handle!.db.select({ c: sql<number>`count(*)::int` }).from(orders);
       expect(orderCount?.c).toBe(1);
 
-      // Cross-city search & add are rejected with CITY_MISMATCH
+      // Cross-city get_menu works and marks deliverable: false, while search/add stay blocked with CITY_MISMATCH
+      const blrMenu = parseToolPayload(
+        await client.callTool({ name: "get_menu", arguments: { restaurant_id: "R001" } }),
+      );
+      expect(blrMenu.isError).toBe(false);
+      expect(blrMenu.structured?.deliverable).toBe(true);
+
+      const puneMenu = parseToolPayload(
+        await client.callTool({ name: "get_menu", arguments: { restaurant_id: "R023" } }),
+      );
+      expect(puneMenu.isError).toBe(false);
+      expect(puneMenu.structured?.deliverable).toBe(false);
+
       const crossSearch = parseToolPayload(
         await client.callTool({ name: "search_restaurants", arguments: { city: "Pune" } }),
       );
