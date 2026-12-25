@@ -288,3 +288,37 @@ export const placeOrderInputSchema = z.object({
 export const orderIdInputSchema = z.object({
   order_id: z.uuid("order_id must be a valid UUID"),
 });
+
+export const getUsualsInputSchema = z.object({
+  restaurant_query: z.string().trim().min(1).max(200).optional(),
+  limit: z.number().int().min(1).max(10).default(5),
+  ...constraintFields,
+});
+
+export const getUsualsOutputSchema = z.object({
+  has_history: z.boolean(),
+  usuals: z.array(
+    z.object({
+      dish_id: z.string(),
+      dish_name: z.string(),
+      restaurant_id: z.string(),
+      restaurant_name: z.string(),
+      cuisine: z.string(),
+      current_price_inr: z.number().int(),
+      veg_type: z.string(),
+      jain_friendly: z.boolean(),
+      spice_level: z.number().int(),
+      allergens: z.array(z.string()).nullable(),
+      eta_minutes: z.number().int(),
+      order_count: z.number().int(),
+      total_quantity: z.number().int(),
+      last_quantity: z.number().int(),
+      last_ordered_at: z.string(),
+    }),
+  ),
+  filtered_out_count: z.number().int(),
+  effective_constraints: effectiveConstraintsOutputSchema,
+  constraints_clamped: z.boolean(),
+  untracked_allergens: z.array(z.string()),
+  warnings: z.array(z.string()),
+});

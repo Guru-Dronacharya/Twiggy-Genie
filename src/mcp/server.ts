@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { addToCart, clearCart, setCartItemQuantity, viewCart } from "@/core/cart";
 import { getMenu, searchRestaurants } from "@/core/catalog";
 import { cancelOrder, placeOrder, previewOrder, trackOrder } from "@/core/orders";
+import { getUsuals } from "@/core/usuals";
 import { getDb } from "@/db";
 import { requireMcpUserId } from "./auth";
 import { runMcpTool } from "./result";
@@ -11,6 +12,8 @@ import {
   emptyInputSchema,
   getMenuInputSchema,
   getMenuOutputSchema,
+  getUsualsInputSchema,
+  getUsualsOutputSchema,
   orderIdInputSchema,
   orderOutputSchema,
   placeOrderInputSchema,
@@ -57,6 +60,24 @@ export function registerTwiggyTools(server: McpServer): void {
         const userId = requireMcpUserId(ctx);
         const { restaurant_id, ...params } = args;
         return getMenu(getDb(), userId, restaurant_id, params);
+      }),
+  );
+
+  server.registerTool(
+    "get_usuals",
+    {
+      title: "Get Usual Orders",
+      description:
+        "Look up the user's frequently ordered safe dishes ('usuals') derived from past non-cancelled orders, re-checked against current diet, allergens, profile city, restaurant open status, and live prices. Read-only: only suggests options; use add_to_cart and preview_order if the user decides to order. Always pass any spoken constraints (diet, allergens, max_total, max_eta). " +
+        UNTRUSTED_DATA_NOTE,
+      inputSchema: getUsualsInputSchema,
+      outputSchema: getUsualsOutputSchema,
+    },
+    async (args, ctx) =>
+      runMcpTool(async () => {
+        const userId = requireMcpUserId(ctx);
+        const res = await getUsuals(getDb(), userId, args);
+        return res as unknown as Record<string, unknown>;
       }),
   );
 

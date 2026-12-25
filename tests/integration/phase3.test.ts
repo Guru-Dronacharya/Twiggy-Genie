@@ -341,6 +341,7 @@ describe("MCP HTTP auth, discovery, and token management", () => {
         "cancel_order",
         "clear_cart",
         "get_menu",
+        "get_usuals",
         "place_order",
         "preview_order",
         "search_restaurants",

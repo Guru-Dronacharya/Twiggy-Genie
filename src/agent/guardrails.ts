@@ -8,6 +8,7 @@ import { applyConstraintsToToolArgs, type SpokenConstraints } from "./constraint
 export const CONSTRAINT_ACCEPTING_TOOLS = new Set([
   "search_restaurants",
   "get_menu",
+  "get_usuals",
   "add_to_cart",
   "update_cart_item",
   "preview_order",
@@ -148,6 +149,25 @@ export function compactToolResultForModel(
         eta_minutes: dish.eta_minutes,
         rating: dish.rating,
       })),
+      effective_constraints: d.effective_constraints,
+      ...(Array.isArray(d.warnings) && d.warnings.length > 0 ? { warnings: d.warnings } : {}),
+    };
+  }
+
+  if (toolName === "get_usuals" && Array.isArray(d.usuals)) {
+    return {
+      has_history: d.has_history,
+      usuals: (d.usuals as Array<Record<string, unknown>>).map((u) => ({
+        dish_id: u.dish_id,
+        dish_name: u.dish_name,
+        restaurant_id: u.restaurant_id,
+        restaurant_name: u.restaurant_name,
+        current_price_inr: u.current_price_inr,
+        eta_minutes: u.eta_minutes,
+        order_count: u.order_count,
+        last_quantity: u.last_quantity,
+      })),
+      filtered_out_count: d.filtered_out_count,
       effective_constraints: d.effective_constraints,
       ...(Array.isArray(d.warnings) && d.warnings.length > 0 ? { warnings: d.warnings } : {}),
     };
