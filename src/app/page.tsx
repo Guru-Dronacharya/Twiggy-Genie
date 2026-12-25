@@ -8,6 +8,7 @@ import {
   makeOrderStatusKey,
   type OrderStatusEventPayload,
 } from "@/lib/orderStatusMessages";
+import { isNearBottom } from "@/lib/chatScroll";
 
 interface ProfileDTO {
   email: string;
@@ -109,6 +110,8 @@ export default function GeniePage() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
   const seenOrderStatusRef = useRef<Set<string>>(new Set());
 
   const refreshCart = useCallback(async () => {
@@ -156,7 +159,9 @@ export default function GeniePage() {
   }, [router, refreshSession, refreshCart, refreshOrders]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (shouldAutoScrollRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages, session?.pending_confirmation]);
 
   const activeOrdersKey = orders
@@ -259,8 +264,15 @@ export default function GeniePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeOrdersKey, profile?.email, refreshOrders]);
 
+  function onMessagesScroll() {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    shouldAutoScrollRef.current = isNearBottom(el);
+  }
+
   async function sendTurn(text: string, confirmAction?: { confirmation_id: string }) {
     if (sending) return;
+    shouldAutoScrollRef.current = true;
     setError(null);
     setSending(true);
 
@@ -472,7 +484,7 @@ export default function GeniePage() {
 
       <main className="workspace">
         <section className="chat-panel">
-          <div className="messages">
+          <div className="messages" ref={messagesContainerRef} onScroll={onMessagesScroll}>
             {messages.length === 0 && (
               <div className="muted" style={{ padding: 12 }}>
                 Ask Genie what you&apos;d like to eat — e.g.{" "}

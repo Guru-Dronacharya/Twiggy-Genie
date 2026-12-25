@@ -226,12 +226,15 @@ textarea {
 
 /* Workspace layout */
 .app-shell {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .topbar {
+  flex-shrink: 0;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 12px 20px;
@@ -250,6 +253,8 @@ textarea {
 
 .workspace {
   flex: 1;
+  min-height: 0;
+  overflow: hidden;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
   gap: 16px;
@@ -259,24 +264,20 @@ textarea {
   margin: 0 auto;
 }
 
-@media (max-width: 920px) {
-  .workspace {
-    grid-template-columns: 1fr;
-  }
-}
-
 .chat-panel {
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  min-height: calc(100vh - 96px);
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
 .messages {
   flex: 1;
+  min-height: 0;
   padding: 16px;
   overflow-y: auto;
   display: flex;
@@ -348,6 +349,7 @@ textarea {
 }
 
 .composer {
+  flex-shrink: 0;
   border-top: 1px solid var(--border);
   padding: 12px;
   display: flex;
@@ -362,9 +364,36 @@ textarea {
 }
 
 .sidebar {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
+  padding-right: 2px;
+}
+
+@media (max-width: 920px) {
+  .app-shell {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  .workspace {
+    grid-template-columns: 1fr;
+    overflow: visible;
+  }
+
+  .chat-panel {
+    height: 70vh;
+    min-height: 440px;
+  }
+
+  .sidebar {
+    height: auto;
+    overflow-y: visible;
+  }
 }
 
 .panel-header {
