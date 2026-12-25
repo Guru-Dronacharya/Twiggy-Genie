@@ -85,7 +85,7 @@ Returns HTTP `200`:
 
 Streamable HTTP endpoint: **`/mcp`** (requires `Authorization: Bearer <token>`; missing/invalid/expired/revoked tokens return `401`).
 
-Tools exposed (10): `search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item` (`quantity: 0` removes item), `view_cart`, `clear_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+Tools exposed (11): `search_restaurants`, `get_menu`, `get_usuals`, `add_to_cart`, `update_cart_item` (`quantity: 0` removes item), `view_cart`, `clear_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 
 ### MCP Inspector
 
@@ -154,7 +154,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 - `GET /api/restaurants` (stays in the user's profile city; includes up to `sample_dish_limit` safe `sample_dishes`, default `3`, max `5`)
 - `GET /api/restaurants/[id]/menu` (works for any city; marks `deliverable: false` outside the user's profile city; `restaurants.description` is never returned)
 - `GET /api/cart`, `DELETE /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/[dishId]` (`quantity >= 1`), `DELETE /api/cart/items/[dishId]`
-- `POST /api/orders/preview`, `GET /api/orders`, `POST /api/orders`, `GET /api/orders/[id]`, `POST /api/orders/[id]/cancel`
+- `POST /api/orders/preview`, `GET /api/orders`, `POST /api/orders`, `GET /api/orders/[id]`, `POST /api/orders/[id]/cancel`, `GET /api/orders/stream` (authenticated SSE live order status stream)
 
 ### MCP
 - `GET` / `POST` / `DELETE /mcp` (Streamable HTTP, Bearer auth required)

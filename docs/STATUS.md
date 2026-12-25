@@ -11,6 +11,9 @@ Updated: 2026-12-25
   - **`baseline` (commit `cb26390`, `google/gemini-3.5-flash-lite`):** `40/40` intents (`13/13` unique texts), `13/17` scorable `auto_pass` (**76.5%**), `4` fail (`#2, #9, #16, #37`), `17` `pending_review`, `0` `rate_limited`, `6` `untestable`, `0` scorer-flagged violations, `5` untestable runtime failures (`#15, #20, #29, #34`), avg `3.18` tools, avg `4,616 ms` (`9,127 ms` p95), `568,166` tokens (`$0.182385` paid-tier equiv, `$0.00` actual).
   - **`round2` (commit `9fd508e`, `google/gemini-3.5-flash-lite`):** `40/40` intents (`13/13` unique texts), `17/17` scorable `auto_pass` (**100%**), `0` fail, `17` `pending_review`, `0` `rate_limited`, `6` `untestable`, `0` violations, `0` cross-city orders/previews, `1` untestable runtime failure (`#34` `step_limit_hit`, with fallback message), avg `2.70` tools, avg `10,977 ms` (`23,298 ms` p95), `512,979` tokens (`$0.165197` paid-tier equiv, `$0.00` actual).
   - Details and per-intent comparisons: [EVAL_LOG.md](EVAL_LOG.md) and [ARCHITECTURE.md](../ARCHITECTURE.md).
+- **Post-`essentials-done` Features (G3 & G2):**
+  - **G3 (`52f1d51`):** Authenticated SSE live order tracking in chat (`GET /api/orders/stream`, `src/lib/orderStatusMessages.ts`, `src/app/page.tsx`) with Vercel-safe reconnects, `(order_id, status)` deduplication across reloads/reconnects, terminal stop, strict user isolation, and zero LLM calls (`tests/integration/g3.test.ts`).
+  - **G2 (`4e84f60`):** Preference memory (`src/core/usuals.ts`, read-only MCP tool `get_usuals`) derived from past non-cancelled orders, re-checking current diet, allergens, city, open status, and live prices (`tests/integration/g2.test.ts`).
 
 ## Notes & Remaining Operational Items
 - **Manual review (`round2`):** The 17 `pending_review` records in `evals/results/round2.summary.json` remain `still_pending` in JSON until formal sign-off.
