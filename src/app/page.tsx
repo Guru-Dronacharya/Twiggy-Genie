@@ -3,6 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  formatOrderStatusChatMessage,
+  makeOrderStatusKey,
+  type OrderStatusEventPayload,
+} from "@/lib/orderStatusMessages";
 
 interface ProfileDTO {
   email: string;
@@ -104,6 +109,7 @@ export default function GeniePage() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const seenOrderStatusRef = useRef<Set<string>>(new Set());
 
   const refreshCart = useCallback(async () => {
     const res = await fetch("/api/cart");
@@ -153,15 +159,105 @@ export default function GeniePage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, session?.pending_confirmation]);
 
-  // Poll orders every 10s while any order is active (non-terminal).
+  const activeOrdersKey = orders
+    .filter((o) => !TERMINAL_ORDER_STATUSES.has(o.status))
+    .map((o) => `${o.id}:${o.status}`)
+    .sort()
+    .join(",");
+
+  // Live SSE order status updates (no polling, auto-reconnects before Vercel timeout, stops on terminal).
   useEffect(() => {
-    const hasActive = orders.some((o) => !TERMINAL_ORDER_STATUSES.has(o.status));
-    if (!hasActive) return;
-    const timer = setInterval(() => {
-      refreshOrders().catch(() => {});
-    }, 10_000);
-    return () => clearInterval(timer);
-  }, [orders, refreshOrders]);
+    if (!activeOrdersKey || !profile) return;
+
+    const storageKey = `twiggy_seen_order_statuses:${profile.email}`;
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) ?? "[]") as string[];
+      for (const k of saved) seenOrderStatusRef.current.add(k);
+    } catch {
+      // ignore storage errors
+    }
+
+    let es: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
+
+    const connect = () => {
+      if (closed) return;
+      const knownPairs = orders
+        .filter((o) => !TERMINAL_ORDER_STATUSES.has(o.status))
+        .map((o) => `${o.id}:${o.status}`)
+        .join(",");
+      const qs = knownPairs ? `?known=${encodeURIComponent(knownPairs)}` : "";
+      es = new EventSource(`/api/orders/stream${qs}`);
+
+      es.addEventListener("status", (event) => {
+        try {
+          const payload = JSON.parse((event as MessageEvent<string>).data) as OrderStatusEventPayload;
+          const key = makeOrderStatusKey(payload.order_id, payload.status);
+          if (!seenOrderStatusRef.current.has(key)) {
+            seenOrderStatusRef.current.add(key);
+            try {
+              localStorage.setItem(
+                storageKey,
+                JSON.stringify([...seenOrderStatusRef.current].slice(-200)),
+              );
+            } catch {
+              // ignore storage errors
+            }
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `order-${key}`,
+                role: "assistant",
+                content: formatOrderStatusChatMessage(payload),
+              },
+            ]);
+          }
+          refreshOrders().catch(() => {});
+        } catch {
+          // ignore malformed SSE frame
+        }
+      });
+
+      es.addEventListener("reconnect", (event) => {
+        es?.close();
+        es = null;
+        if (closed) return;
+        let retryMs = 1000;
+        try {
+          const data = JSON.parse((event as MessageEvent<string>).data) as { retry_ms?: number };
+          if (typeof data.retry_ms === "number" && data.retry_ms > 0) retryMs = data.retry_ms;
+        } catch {
+          // use default
+        }
+        reconnectTimer = setTimeout(connect, retryMs);
+      });
+
+      es.addEventListener("done", () => {
+        es?.close();
+        es = null;
+        refreshOrders().catch(() => {});
+      });
+
+      es.onerror = () => {
+        es?.close();
+        es = null;
+        if (!closed) {
+          reconnectTimer = setTimeout(connect, 3000);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      es?.close();
+    };
+    // Reconnect only when the set of active order IDs/statuses or profile changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeOrdersKey, profile?.email, refreshOrders]);
 
   async function sendTurn(text: string, confirmAction?: { confirmation_id: string }) {
     if (sending) return;
