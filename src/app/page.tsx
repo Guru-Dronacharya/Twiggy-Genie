@@ -9,6 +9,7 @@ import {
   type OrderStatusEventPayload,
 } from "@/lib/orderStatusMessages";
 import { isNearBottom } from "@/lib/chatScroll";
+import { cleanTextForSpeech, MAX_VOICE_SECONDS } from "@/agent/transcribe";
 
 interface ProfileDTO {
   email: string;
@@ -134,11 +135,20 @@ export default function GeniePage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [transcribing, setTranscribing] = useState(false);
+  const [speechEnabled, setSpeechEnabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
   const seenOrderStatusRef = useRef<Set<string>>(new Set());
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordAutoStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spokenMsgIdsRef = useRef<Set<string>>(new Set());
 
   const refreshCart = useCallback(async () => {
     const res = await fetch("/api/cart");
@@ -196,6 +206,35 @@ export default function GeniePage() {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [messages, session?.pending_confirmation]);
+
+  // Speak completed assistant replies when speech-out is toggled on.
+  useEffect(() => {
+    if (!speechEnabled || sending || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return;
+    }
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "assistant" || !last.content.trim()) return;
+    if (spokenMsgIdsRef.current.has(last.id)) return;
+    spokenMsgIdsRef.current.add(last.id);
+
+    const cleaned = cleanTextForSpeech(last.content);
+    if (!cleaned) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(cleaned);
+    utter.lang = "en-IN";
+    window.speechSynthesis.speak(utter);
+  }, [messages, sending, speechEnabled]);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      if (recordAutoStopRef.current) clearTimeout(recordAutoStopRef.current);
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   const activeOrdersKey = orders
     .filter((o) => !TERMINAL_ORDER_STATUSES.has(o.status))
@@ -472,6 +511,132 @@ export default function GeniePage() {
     router.refresh();
   }
 
+  function onToggleSpeech() {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setError("Speech output is not supported in this browser.");
+      return;
+    }
+    setError(null);
+    setSpeechEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        window.speechSynthesis.cancel();
+      }
+      return next;
+    });
+  }
+
+  function stopRecordingCleanup() {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (recordAutoStopRef.current) {
+      clearTimeout(recordAutoStopRef.current);
+      recordAutoStopRef.current = null;
+    }
+    mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+    mediaStreamRef.current = null;
+    mediaRecorderRef.current = null;
+    setRecording(false);
+    setRecordingSeconds(0);
+  }
+
+  async function onMicClick() {
+    setError(null);
+
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      return;
+    }
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setError("Voice recording is not supported in this browser. You can still type your message.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+      const supportedMime = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
+
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunks.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const mime = recorder.mimeType || supportedMime || "audio/webm";
+        stopRecordingCleanup();
+        const blob = new Blob(chunks, { type: mime });
+        if (blob.size === 0) {
+          setError("No audio was recorded. Please speak into the mic and try again.");
+          return;
+        }
+
+        setTranscribing(true);
+        try {
+          const form = new FormData();
+          form.append("audio", blob, "voice.webm");
+          const res = await fetch("/api/voice/transcribe", { method: "POST", body: form });
+          if (res.status === 401) {
+            router.replace("/login");
+            return;
+          }
+          const data = (await res.json().catch(() => null)) as {
+            transcript?: string;
+            error?: { message?: string };
+          } | null;
+          if (!res.ok || !data?.transcript) {
+            setError(
+              data?.error?.message ?? "Could not transcribe audio. Please try again or type your message.",
+            );
+            return;
+          }
+          // Put transcript into the input box so the user checks it before sending.
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${data.transcript}` : data.transcript!));
+        } catch {
+          setError("Network error during voice transcription. Please try again or type your message.");
+        } finally {
+          setTranscribing(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      setRecording(true);
+      setRecordingSeconds(0);
+      recorder.start();
+
+      recordTimerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+      recordAutoStopRef.current = setTimeout(() => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+          mediaRecorderRef.current.stop();
+        }
+      }, MAX_VOICE_SECONDS * 1000);
+    } catch (err) {
+      stopRecordingCleanup();
+      const name = err instanceof DOMException ? err.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        setError("Microphone permission was denied. Please allow mic access or type your message.");
+      } else {
+        setError("Could not access microphone. Please check your device or type your message.");
+      }
+    }
+  }
+
   if (loading) {
     return (
       <main className="auth-wrap">
@@ -503,6 +668,14 @@ export default function GeniePage() {
           )}
         </div>
         <div className="row">
+          <button
+            type="button"
+            className={`btn btn-sm ${speechEnabled ? "btn-primary" : ""}`}
+            onClick={onToggleSpeech}
+            aria-pressed={speechEnabled}
+          >
+            {speechEnabled ? "Speak: On" : "Speak: Off"}
+          </button>
           <button type="button" className="btn btn-sm" onClick={onNewChat} disabled={sending}>
             New chat
           </button>
@@ -632,9 +805,22 @@ export default function GeniePage() {
           )}
 
           <form className="composer" onSubmit={onSubmit}>
+            <button
+              type="button"
+              className={`btn ${recording ? "btn-danger" : ""}`}
+              onClick={onMicClick}
+              disabled={sending || transcribing}
+              aria-label={recording ? "Stop recording" : "Record Hinglish voice message"}
+            >
+              {recording ? `Stop (${recordingSeconds}s/${MAX_VOICE_SECONDS}s)` : transcribing ? "Transcribing..." : "Mic"}
+            </button>
             <input
               type="text"
-              placeholder="Message Genie..."
+              placeholder={
+                recording
+                  ? "Listening (max 30s)..."
+                  : "Message Genie (English or Hinglish)..."
+              }
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={sending}

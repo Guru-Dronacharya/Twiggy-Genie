@@ -21,23 +21,58 @@ export interface ExtractedConstraintsResult {
 }
 
 const ALLERGEN_TOKEN_SOURCE =
-  "(?:tree[\\s-]?nuts?|groundnuts?|peanuts?|nuts?|dairy|milk|lactose|gluten|wheat|soybeans?|soy[\\s-]?beans?|soya|soy|eggs?|shell[\\s-]?fish|crustaceans?|prawns?|shrimp|crab|fish|sesame(?:\\s+seeds?)?|mustard|sulfites?|celery)";
+  "(?:tree[\\s-]?nuts?|groundnuts?|peanuts?|nuts?|dairy|milk|lactose|gluten|wheat|soybeans?|soy[\\s-]?beans?|soya|soy|eggs?|shell[\\s-]?fish|crustaceans?|prawns?|shrimp|crab|fish|sesame(?:\\s+seeds?)?|mustard|sulfites?|celery|mungfali|moongfali|singdana|doodh|dudh|anda|ande|gehun?|jhinga|machh?li|badam|kaju|akhrot|pista|मूंगफली|दूध|अंडा|अंडे|गेहूँ|गेहूं|झींगा|मछली|बादाम|काजू|अखरोट|पिस्ता|सोया)";
 
-const ALLERGEN_LIST_SOURCE = `${ALLERGEN_TOKEN_SOURCE}(?:(?:\\s*,\\s*(?:and|or)\\s+|\\s*,\\s*|\\s+(?:and|or)\\s+)${ALLERGEN_TOKEN_SOURCE})*`;
+const HINGLISH_ALLERGEN_ALIASES: Record<string, string> = {
+  mungfali: "peanut",
+  moongfali: "peanut",
+  singdana: "peanut",
+  "मूंगफली": "peanut",
+  doodh: "dairy",
+  dudh: "dairy",
+  "दूध": "dairy",
+  anda: "egg",
+  ande: "egg",
+  "अंडा": "egg",
+  "अंडे": "egg",
+  gehu: "gluten",
+  gehun: "gluten",
+  "गेहूँ": "gluten",
+  "गेहूं": "gluten",
+  jhinga: "shellfish",
+  "झींगा": "shellfish",
+  machli: "fish",
+  machhli: "fish",
+  "मछली": "fish",
+  badam: "tree_nut",
+  kaju: "tree_nut",
+  akhrot: "tree_nut",
+  pista: "tree_nut",
+  "बादाम": "tree_nut",
+  "काजू": "tree_nut",
+  "अखरोट": "tree_nut",
+  "पिस्ता": "tree_nut",
+  "सोया": "soy",
+};
+
+const ALLERGEN_LIST_SOURCE = `${ALLERGEN_TOKEN_SOURCE}(?:(?:\\s*,\\s*(?:and|or|aur|ya|और|या)\\s+|\\s*,\\s*|\\s+(?:and|or|aur|ya|और|या)\\s+)${ALLERGEN_TOKEN_SOURCE})*`;
+
+const BOUNDARY_START = "(?:^|(?<=[\\s,.;:!?()\\-'\"\\u200c\\u200d]))";
+const BOUNDARY_END = "(?=$|[\\s,.;:!?()\\-'\"\\u200c\\u200d])";
 
 const TRIGGER_LIST_RE = new RegExp(
-  `\\b(?:no|without|allergic\\s+to|allergy\\s+to|avoid|free\\s+of)\\s+(${ALLERGEN_LIST_SOURCE})\\b`,
-  "gi",
+  `${BOUNDARY_START}(?:no|without|allergic\\s+to|allergy\\s+to|avoid|free\\s+of|bina|बिना)\\s+(${ALLERGEN_LIST_SOURCE})${BOUNDARY_END}`,
+  "giu",
 );
 
 const SUFFIX_ALLERGY_RE = new RegExp(
-  `\\b(${ALLERGEN_LIST_SOURCE})\\s+allerg(?:y|ies)\\b`,
-  "gi",
+  `${BOUNDARY_START}(${ALLERGEN_LIST_SOURCE})\\s+(?:allerg(?:y|ies)|se\\s+allergy(?:\\s+hai)?|allergy\\s+hai|(?:se|से)\\s+एलर्जी(?:\\s+है)?|एलर्जी\\s+है|nahi|mat\\s+dalna|ke\\s+bina|wala\\s+kuch\\s+nahi|wali\\s+dish\\s+nahi|नहीं|मत|के\\s+बना|के\\s+बिना|वाला\\s+कुछ\\s+नहीं|वाली\\s+कुछ\\s+नहीं)${BOUNDARY_END}`,
+  "giu",
 );
 
-const FREE_SUFFIX_RE = new RegExp(`\\b(${ALLERGEN_TOKEN_SOURCE})[\\s-]free\\b`, "gi");
+const FREE_SUFFIX_RE = new RegExp(`${BOUNDARY_START}(${ALLERGEN_TOKEN_SOURCE})[\\s-]free${BOUNDARY_END}`, "giu");
 
-const SINGLE_ALLERGEN_RE = new RegExp(`\\b${ALLERGEN_TOKEN_SOURCE}\\b`, "gi");
+const SINGLE_ALLERGEN_RE = new RegExp(`${BOUNDARY_START}${ALLERGEN_TOKEN_SOURCE}${BOUNDARY_END}`, "giu");
 
 const NEGATION_PREFIX_RE = /\b(?:non|not|never|no\s+longer)(?:\s+a)?[\s-]+$/i;
 
@@ -54,10 +89,13 @@ function hasUnnegatedMatch(text: string, re: RegExp): boolean {
 }
 
 function collectAllergensFromSpan(span: string, out: string[]): void {
-  const re = new RegExp(SINGLE_ALLERGEN_RE.source, "gi");
+  const re = new RegExp(SINGLE_ALLERGEN_RE.source, "giu");
   let m: RegExpExecArray | null;
   while ((m = re.exec(span)) !== null) {
-    if (m[0]) out.push(m[0]);
+    if (m[0]) {
+      const lower = m[0].trim().toLowerCase();
+      out.push(HINGLISH_ALLERGEN_ALIASES[lower] ?? lower);
+    }
   }
 }
 
@@ -70,19 +108,23 @@ export function extractSpokenConstraints(
   const raisedLimits: RaisedLimitRequest[] = [];
 
   // 1. Diet extraction (ignoring negated forms like "non-vegetarian", "not vegetarian", "non-veg", "not jain")
-  if (hasUnnegatedMatch(text, /\bjain\b/i)) {
+  if (hasUnnegatedMatch(text, new RegExp(`${BOUNDARY_START}(?:jain|जैन)${BOUNDARY_END}`, "iu"))) {
     extracted.diet = "jain";
-  } else if (hasUnnegatedMatch(text, /\b(?:vegetarian|veg)\b/i)) {
+  } else if (
+    hasUnnegatedMatch(
+      text,
+      new RegExp(`${BOUNDARY_START}(?:vegetarian|veg|shakahari|शाकाहारी)${BOUNDARY_END}`, "iu"),
+    )
+  ) {
     extracted.diet = "veg";
   } else if (hasUnnegatedMatch(text, /\beggetarian\b/i)) {
     extracted.diet = "eggetarian";
   }
 
-  // 2. Allergen extraction (handles lists like "no peanuts or soy", "allergic to peanuts and dairy",
-  //    "<allergen(s)> allergy/allergies", and "<allergen>-free").
+  // 2. Allergen extraction (handles English + Hinglish Roman/Devanagari lists & phrases).
   const rawAllergens: string[] = [];
   for (const re of [TRIGGER_LIST_RE, SUFFIX_ALLERGY_RE, FREE_SUFFIX_RE]) {
-    const scanner = new RegExp(re.source, "gi");
+    const scanner = new RegExp(re.source, "giu");
     let match: RegExpExecArray | null;
     while ((match = scanner.exec(text)) !== null) {
       if (match[1]) {
@@ -94,10 +136,10 @@ export function extractSpokenConstraints(
     extracted.allergens = normalizeAllergens(rawAllergens);
   }
 
-  // 3. ETA extraction FIRST so time phrases like "within 30 minutes" or "under 45 min"
-  //    are never misread as budget/max_total limits.
+  // 3. ETA extraction FIRST so time phrases (English or Hinglish) are never misread as budget.
   const etaRegexes = [
-    /(?:in|within|under|below|at most|max(?:imum)?)\s*(\d{1,3})\s*(?:min(?:ute)?s?)\b/gi,
+    /(?:in|within|under|below|at most|max(?:imum)?)\s*(\d{1,3})\s*(?:min(?:ute)?s?|मिनट)\b/giu,
+    /(\d{1,3})\s*(?:min(?:ute)?s?|मिनट)\s*(?:mein|ke\s+andar|में|के\s+अंदर)/giu,
     /\b(\d{1,3})\s*(?:min(?:ute)?s?)\s+(?:is\s+)?(?:ok|okay|fine)\b/gi,
   ];
   let textForBudget = text;
@@ -118,14 +160,17 @@ export function extractSpokenConstraints(
         }
       }
     }
-    textForBudget = textForBudget.replace(new RegExp(etaRe.source, "gi"), " ");
+    textForBudget = textForBudget.replace(new RegExp(etaRe.source, "giu"), " ");
   }
   // Strip any remaining bare time expressions before scanning for budget amounts.
-  textForBudget = textForBudget.replace(/\b\d{1,4}\s*(?:min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?)\b/gi, " ");
+  textForBudget = textForBudget.replace(/\b\d{1,4}\s*(?:min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?|मिनट|घंटे)\b/giu, " ");
 
-  // 4. Budget / max_total extraction (never matches time units).
+  // 4. Budget / max_total extraction (English or Hinglish, never matches time units).
   const budgetMatch =
-    /(?:under|below|within|max(?:imum)?(?:\s+total|\s+budget)?|at most|up to|budget(?:\s+(?:is|to|of))?)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?)\b)/i.exec(
+    /(?:under|below|within|max(?:imum)?(?:\s+total|\s+budget)?|at most|up to|budget(?:\s+(?:is|to|of))?)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?|मिनट|घंटे)\b)/iu.exec(
+      textForBudget,
+    ) ??
+    /(?:₹|rs\.?|inr)?\s*(\d{2,5})\s*(?:₹|rs\.?|inr|rupees|rupaye|रुपये)?\s*(?:ke\s+andar|se\s+kam|tak|के\s+अंदर|से\s+कम|तक)/iu.exec(
       textForBudget,
     );
   if (budgetMatch?.[1]) {

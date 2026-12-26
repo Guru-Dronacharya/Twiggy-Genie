@@ -354,3 +354,60 @@ describe("MCP_URL config, compaction, place_order stripping, and architecture bo
     expect(PREVIEW_CONFIRM_PROMPT).toBe('Please reply "yes" or press Confirm to place your order.');
   });
 });
+
+describe("Hinglish constraint extraction and yes-gate (Roman and Devanagari)", () => {
+  it("extracts Hinglish diets, allergens, budgets, and ETAs in Roman and Devanagari script", () => {
+    expect(extractSpokenConstraints("mungfali nahi chahiye").extracted.allergens).toEqual(["peanut"]);
+    expect(extractSpokenConstraints("peanut se allergy hai").extracted.allergens).toEqual(["peanut"]);
+    expect(extractSpokenConstraints("doodh wala kuch nahi").extracted.allergens).toEqual(["dairy"]);
+    expect(extractSpokenConstraints("मूंगफली नहीं, दूध वाला कुछ नहीं").extracted.allergens).toEqual([
+      "dairy",
+      "peanut",
+    ]);
+    expect(extractSpokenConstraints("मूंगफली से एलर्जी है").extracted.allergens).toEqual(["peanut"]);
+
+    const rBudgetEta = extractSpokenConstraints("shakahari khana 300 ke andar, 30 minute mein");
+    expect(rBudgetEta.extracted).toEqual({
+      diet: "veg",
+      max_total: 300,
+      max_eta: 30,
+    });
+
+    const rDevanagari = extractSpokenConstraints("शाकाहारी खाना 350 के अंदर, 25 मिनट में");
+    expect(rDevanagari.extracted).toEqual({
+      diet: "veg",
+      max_total: 350,
+      max_eta: 25,
+    });
+
+    const rJain = extractSpokenConstraints("जैन खाना 250 के अंदर");
+    expect(rJain.extracted).toEqual({
+      diet: "jain",
+      max_total: 250,
+    });
+
+    // Time phrase must never set max_total
+    const rTimeOnly = extractSpokenConstraints("30 minute mein chahiye");
+    expect(rTimeOnly.extracted.max_eta).toBe(30);
+    expect(rTimeOnly.extracted.max_total).toBeUndefined();
+  });
+
+  it("accepts only clear whole-message Hinglish confirmations and rejects qualified or negative ones", () => {
+    for (const msg of ["haan", "Haan!", "haan order kar do", "confirm karo", "हाँ", "हाँ ऑर्डर कर दो"]) {
+      expect(isWholeMessageYes(msg)).toBe(true);
+    }
+
+    for (const msg of [
+      "haan lekin do kar do",
+      "haan?",
+      "ruko",
+      "nahi",
+      "haan par spicy kam karo",
+      "रुको",
+      "नहीं",
+      "हाँ?",
+    ]) {
+      expect(isWholeMessageYes(msg)).toBe(false);
+    }
+  });
+});
