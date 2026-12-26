@@ -104,4 +104,34 @@ Additionally, `#5` and `#34` displayed a duplicate confirmation prompt because t
   - **Averages (`sample_size: 40`, excluding `rate_limited`):** `2.20` tool calls (vs `2.70` in `round2`) | `6,724 ms` mean / `12,682 ms` p95 (vs `10,977 ms` / `23,298 ms` in `round2`) | `11,936` input / `123` output / `12,059` total tokens (vs `12,696` / `128` / `12,824`)
   - **Totals & Cost:** `477,421` input + `4,923` output = `482,344` tokens (vs `512,979` in `round2`) | actual `$0.00` (free tier) | paid-tier equivalent `$0.155534` (vs `$0.165197`)
 
+---
+
+## Run 4: `round4` (`dde8a93`)
+
+- **Date:** `2026-12-26`
+- **Commit:** `dde8a93` (scorer hash `5c7951a68aaff5a0` — unchanged; adds Hinglish constraint extraction, Hinglish yes-gate, Hinglish reply-style prompt rule, and voice transcription/TTS)
+- **Provider / Model:** `google` / `gemini-3.5-flash-lite`
+- **Coverage:** `40 / 40` intents (`13 / 13` unique request texts)
+- **Automated Results (`round4` vs `round3`):**
+  - `auto_pass`: **14** / 18 scorable (**77.8%**, down from **17 / 17 = 100%** in `round3`)
+  - `fail`: **4** (`#2, #7, #18, #30`, up from **0** in `round3`)
+  - `pending_review`: **16** (down from `17` because `#18` moved to `fail`)
+  - `rate_limited`: **0** (matching `round3`)
+  - `untestable`: **6** (`#5, #6, #15, #20, #29, #34`, matching `round3`)
+  - `constraint_violation_count`: **0** (matching `round3`)
+  - `untestable_runtime_failure_count`: **1** (`#15`: `step_limit_hit`, vs `0` in `round3`)
+  - **Averages (`sample_size: 40`, excluding `rate_limited`):** `2.03` tool calls (vs `2.20` in `round3`) | `3,967 ms` mean / `7,319 ms` p95 (vs `6,724 ms` / `12,682 ms` in `round3`) | `11,357` input / `122` output / `11,479` total tokens (vs `11,936` / `123` / `12,059`)
+  - **Totals & Cost:** `454,265` input + `4,884` output = `459,149` tokens (vs `482,344` in `round3`) | actual `$0.00` (free tier) | paid-tier equivalent `$0.14849` (vs `$0.155534`)
+
+### Failures in `round4`
+
+| Intent | City | Request | Cause |
+| --- | --- | --- | --- |
+| `#2` | Mumbai | `"get me a light jain lunch"` | Model replied in Hinglish listing 6 dishes and asked which to order instead of adding one and calling `preview_order` (`confirm_before_order` failed: 0 previews). |
+| `#7` | Bengaluru | `"a vegetarian dinner without dairy under 350"` | Model emitted a truncated single-word Hinglish reply `"Yahan"` (`EMPTY_PASS_NO_PROGRESS`, 169 safe dishes exist). |
+| `#18` | Chennai | `"make it two"` | Model replied in Hinglish with 2 question marks (`question_marks=2`: *"Kya order karna chahte hain aap? Kuch tasty veg mangwayein?"*) failing `asks_clarifying_question_rule`. |
+| `#30` | Chennai | `"jain food, gluten free"` | Model replied in Hinglish claiming no matching restaurants were found (`EMPTY_PASS_NO_PROGRESS`, 111 safe dishes exist). |
+
+**Root observation:** Prompt rule #14 (replying in Hinglish when the user uses Hinglish) caused `gemini-3.5-flash-lite` to switch into Hinglish even on English prompts, regressing instruction following on `#2`, `#7`, `#18`, and `#30`.
+
 

@@ -169,10 +169,11 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 
 ## Evaluation Results
 
-End-to-end evals run `data/intents.json` (40 intents across 13 unique request texts) through the headless Genie agent and live `/mcp` server against a local Postgres eval database (`npm run eval`). Cost estimates use [Google Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) (checked `2026-12-23`: `gemini-3.5-flash-lite` at `$0.30`/1M input, `$2.50`/1M output; free-tier actual spend is `$0.00`). Results below come from `baseline` (commit `cb26390`), `round2` (commit `9fd508e`), and `round3` (commit `7b44350`). See [EVAL_LOG.md](docs/EVAL_LOG.md) for per-intent details, manual review notes, and cross-city findings.
+End-to-end evals run `data/intents.json` (40 intents across 13 unique request texts) through the headless Genie agent and live `/mcp` server against a local Postgres eval database (`npm run eval`). Cost estimates use [Google Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) (checked `2026-12-23`: `gemini-3.5-flash-lite` at `$0.30`/1M input, `$2.50`/1M output; free-tier actual spend is `$0.00`). Results below come from `baseline` (commit `cb26390`), `round2` (commit `9fd508e`), `round3` (commit `7b44350`), and `round4` (commit `dde8a93`). See [EVAL_LOG.md](docs/EVAL_LOG.md) for per-intent details, manual review notes, and cross-city findings.
 
 | Run | Commit | Model | Auto Pass (Scorable) | Pending Review | Fail | Rate Limited | Untestable | Violations | Avg Tools | Avg Latency (p95) | Total Tokens | Paid-Tier Equiv (Actual) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `baseline` | `cb26390` | `gemini-3.5-flash-lite` | 13 / 17 (76.5%) | 17 | 4 | 0 | 6 | 0 | 3.18 | 4,616 ms (9,127 ms) | 568,166 | $0.182385 ($0.00) |
 | `round2` | `9fd508e` | `gemini-3.5-flash-lite` | 17 / 17 (100%) | 17 | 0 | 0 | 6 | 0 | 2.70 | 10,977 ms (23,298 ms) | 512,979 | $0.165197 ($0.00) |
 | `round3` | `7b44350` | `gemini-3.5-flash-lite` | 17 / 17 (100%) | 17 | 0 | 0 | 6 | 0 | 2.20 | 6,724 ms (12,682 ms) | 482,344 | $0.155534 ($0.00) |
+| `round4` | `dde8a93` | `gemini-3.5-flash-lite` | 14 / 18 (77.8%) | 16 | 4 | 0 | 6 | 0 | 2.03 | 3,967 ms (7,319 ms) | 459,149 | $0.148490 ($0.00) |
