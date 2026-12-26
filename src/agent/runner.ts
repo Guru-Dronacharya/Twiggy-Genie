@@ -24,7 +24,7 @@ import {
   type ToolCallTraceEntry,
 } from "./guardrails";
 import { connectTwiggyMcp } from "./mcpClient";
-import { GENIE_SYSTEM_PROMPT } from "./prompt";
+import { buildSystemPrompt } from "./prompt";
 import { createLanguageModel, getRetryAfterMs, isRateLimitError, sleep } from "./provider";
 import type { AgentSessionDTO } from "./session";
 
@@ -365,7 +365,7 @@ export async function runGenieTurn(params: RunGenieTurnParams): Promise<GenieTur
       try {
         return streamText({
           model: resolvedModel,
-          system: GENIE_SYSTEM_PROMPT,
+          system: buildSystemPrompt(params.userText),
           messages: trimmedMessages,
           tools,
           stopWhen: stepCountIs(maxSteps),

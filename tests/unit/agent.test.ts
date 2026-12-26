@@ -15,6 +15,8 @@ import {
   mergeSpokenConstraints,
 } from "@/agent/constraints";
 import { buildGuardedModelTools, compactToolResultForModel } from "@/agent/guardrails";
+import { isHinglishMessage } from "@/agent/language";
+import { buildSystemPrompt, GENIE_SYSTEM_PROMPT } from "@/agent/prompt";
 import {
   filterStreamingConfirmationIds,
   PREVIEW_CONFIRM_PROMPT,
@@ -408,6 +410,37 @@ describe("Hinglish constraint extraction and yes-gate (Roman and Devanagari)", (
       "हाँ?",
     ]) {
       expect(isWholeMessageYes(msg)).toBe(false);
+    }
+  });
+
+  it("detects Hinglish messages in code while keeping English with Indian food names as English", () => {
+    for (const english of [
+      "paneer tikka under 300",
+      "masala dosa no peanuts",
+      "get me a light jain lunch",
+      "a vegetarian dinner without dairy under 350",
+      "chicken biryani for two",
+      "jain food, gluten free",
+      "make it two",
+      "something nice",
+    ]) {
+      expect(isHinglishMessage(english)).toBe(false);
+      expect(buildSystemPrompt(english)).toBe(GENIE_SYSTEM_PROMPT);
+    }
+
+    for (const hinglish of [
+      "mungfali nahi",
+      "peanut se allergy hai",
+      "doodh wala kuch nahi",
+      "300 ke andar",
+      "30 minute mein",
+      "shakahari paneer tikka 300 ke andar",
+      "haan order kar do",
+      "मूंगफली नहीं",
+    ]) {
+      expect(isHinglishMessage(hinglish)).toBe(true);
+      expect(buildSystemPrompt(hinglish)).not.toBe(GENIE_SYSTEM_PROMPT);
+      expect(buildSystemPrompt(hinglish)).toContain("Roman-script Hinglish");
     }
   });
 });
